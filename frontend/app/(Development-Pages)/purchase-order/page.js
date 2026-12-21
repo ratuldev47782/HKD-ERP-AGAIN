@@ -71,19 +71,80 @@ const matValue = (col, row) => {
   return v || '—';
 };
 
-const MatHead = () =>
-  MAT_COLS.map((c) => (
-    <th key={c.key} className={`${th} ${c.num ? 'text-right' : ''}`}>
-      {c.label}
-    </th>
-  ));
+/* ---------- fields: show / freeze ---------- */
+const COL_W = 150;
+const DEFAULT_COLS = { show: ['styleNo', 'materialName', 'materialColorName', 'size', 'unit'], pin: ['styleNo', 'materialName'] };
+const ALL_VIEW = { list: MAT_COLS, cols: { pin: [] } };
 
-const MatCells = ({ row }) =>
-  MAT_COLS.map((c) => (
-    <td key={c.key} className={`${td} ${c.num ? 'text-right' : ''} ${c.cls || ''}`}>
-      {matValue(c, row)}
-    </td>
-  ));
+function useCols() {
+  const [cols, setCols] = useState(DEFAULT_COLS);
+  useEffect(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem('po-cols'));
+      if (s?.show && s?.pin) setCols(s);
+    } catch {}
+  }, []);
+  const update = (next) => {
+    setCols(next);
+    try { localStorage.setItem('po-cols', JSON.stringify(next)); } catch {}
+  };
+  const toggle = (kind, key) => {
+    const has = cols[kind].includes(key);
+    const next = { ...cols, [kind]: has ? cols[kind].filter((k) => k !== key) : [...cols[kind], key] };
+    if (kind === 'pin' && !has && !next.show.includes(key)) next.show = [...next.show, key];
+    if (kind === 'show' && has) next.pin = next.pin.filter((k) => k !== key);
+    update(next);
+  };
+  const list = [
+    ...cols.pin.map((k) => MAT_COLS.find((c) => c.key === k)).filter(Boolean),
+    ...MAT_COLS.filter((c) => cols.show.includes(c.key) && !cols.pin.includes(c.key)),
+  ];
+  return { cols, list, toggle, reset: () => update(DEFAULT_COLS) };
+}
+
+const pinStyle = (i, start) => ({ position: 'sticky', left: start + i * COL_W, width: COL_W, minWidth: COL_W, maxWidth: COL_W });
+
+const MatHead = ({ view = ALL_VIEW, start = 0 }) =>
+  view.list.map((c, i) => {
+    const pinned = view.cols.pin.includes(c.key);
+    return (
+      <th key={c.key} style={pinned ? pinStyle(i, start) : undefined} className={`${th} ${c.num ? 'text-right' : ''} ${pinned ? 'z-20 bg-zinc-100' : ''}`}>
+        {c.label}
+      </th>
+    );
+  });
+
+const MatCells = ({ row, view = ALL_VIEW, start = 0, bg = 'bg-white' }) =>
+  view.list.map((c, i) => {
+    const pinned = view.cols.pin.includes(c.key);
+    return (
+      <td key={c.key} style={pinned ? pinStyle(i, start) : undefined} className={`${td} ${c.num ? 'text-right' : ''} ${pinned ? `z-[1] break-words border-r border-zinc-200 ${bg}` : c.cls || ''}`}>
+        {matValue(c, row)}
+      </td>
+    );
+  });
+
+function FieldPicker({ view }) {
+  return (
+    <details className="rounded-md border border-zinc-300 bg-white text-xs">
+      <summary className="cursor-pointer px-3 py-1.5 font-medium text-teal-800">Fields o freeze ({view.list.length} dekhacche, {view.cols.pin.length} frozen)</summary>
+      <div className="grid gap-x-6 gap-y-1 border-t border-zinc-200 px-3 py-2 sm:grid-cols-2 lg:grid-cols-3">
+        {MAT_COLS.map((c) => (
+          <div key={c.key} className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={view.cols.show.includes(c.key)} onChange={() => view.toggle('show', c.key)} className="accent-teal-800" />
+              {c.label}
+            </label>
+            <button type="button" onClick={() => view.toggle('pin', c.key)} aria-pressed={view.cols.pin.includes(c.key)} className={`rounded border px-2 py-0.5 ${view.cols.pin.includes(c.key) ? 'border-teal-800 bg-teal-800 text-white' : 'border-zinc-300 text-zinc-600'}`}>
+              Freeze
+            </button>
+          </div>
+        ))}
+      </div>
+      <button type="button" onClick={view.reset} className="px-3 pb-2 text-zinc-600 underline">Reset</button>
+    </details>
+  );
+}
 
 /* ---------- PO search ---------- */
 const KIND_ORDER = ['PO no', 'Style no', 'Model no', 'Buyer', 'Supplier', 'Material', 'Material code', 'Article code'];
@@ -122,6 +183,8 @@ function PurchaseOrders({ user }) {
   const [pos, setPos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const view = useCols();
 
   const [expanded, setExpanded] = useState({});
   const [showCancelled, setShowCancelled] = useState(false);
@@ -189,6 +252,7 @@ function PurchaseOrders({ user }) {
     if (!styleNo) return;
     setStyleFocus({ styleNo, modelCode: p.get('modelCode') || '', season: p.get('season') || '' });
     setShowCancelled(true);
+    setShowHistory(true);
   }, []);
 
   const isFocusLine = useCallback(
@@ -582,14 +646,19 @@ function PurchaseOrders({ user }) {
               : `${pos.length - cancelledCount} active purchase order${pos.length - cancelledCount === 1 ? '' : 's'}${cancelledCount ? `, ${cancelledCount} cancelled` : ''}`}
           </p>
         </div>
-        {!showForm ? (
-          <button type="button" onClick={openNew} className={btnPrimary}>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setShowHistory((v) => !v)} className={btnSecondary}>
+            {showHistory ? 'Back' : 'Purchase history'}
+          </button>
+        {!showForm || showHistory ? (
+          <button type="button" onClick={showForm ? () => setShowHistory(false) : openNew} className={btnPrimary}>
             <span className="inline-flex items-center gap-2">
               <Plus className="h-4 w-4" aria-hidden="true" />
               New purchase order
             </span>
           </button>
         ) : null}
+        </div>
       </div>
 
       {banner}
@@ -607,7 +676,7 @@ function PurchaseOrders({ user }) {
       ) : null}
 
       {/* ---------- New PO ---------- */}
-      {showForm ? (
+      {showForm && !showHistory ? (
         <form onSubmit={submit} className="mb-6 rounded-md border border-zinc-300 bg-white" noValidate>
           <div className="flex items-start justify-between gap-3 border-b border-zinc-200 px-4 py-2.5">
             <div>
@@ -747,12 +816,13 @@ function PurchaseOrders({ user }) {
                   Stock adjustment is taken from the shared stock and reserved for this PO when you save. <span className="font-medium text-zinc-700">New PO qty</span> is what is left to buy. Stock + new PO qty cannot be more than the remaining BOM requirement.
                 </p>
 
-                <div className="overflow-auto rounded-md border border-zinc-300">
-                  <table className="w-full min-w-[3600px] text-left text-[13px]">
+                <FieldPicker view={view} />
+                <div className="max-h-[65vh] overflow-auto rounded-md border border-zinc-300">
+                  <table className="w-full min-w-max text-left text-[13px]">
                     <thead className={thead}>
                       <tr>
-                        <th className={th}>Select</th>
-                        <MatHead />
+                        <th className={`${th} sticky left-0 z-20 bg-zinc-100`} style={{ width: 48, minWidth: 48 }}>Select</th>
+                        <MatHead view={view} start={48} />
                         <th className={`${th} text-right`}>BOM required</th>
                         <th className={`${th} text-right`}>Available stock</th>
                         <th className={`${th} text-right`}>Stock adjustment</th>
@@ -778,10 +848,10 @@ function PurchaseOrders({ user }) {
                           const noArticle = !it.articleCode;
                           return (
                             <tr key={it.rowId} className="hover:bg-zinc-50">
-                              <td className={td}>
+                              <td className={`${td} sticky left-0 z-[1] bg-white`}>
                                 <input type="checkbox" checked={!off[it.rowId]} onChange={(e) => setOff((m) => ({ ...m, [it.rowId]: !e.target.checked }))} aria-label={`Select ${g.styleNo} ${it.materialName}`} className="accent-teal-800" />
                               </td>
-                              <MatCells row={row} />
+                              <MatCells row={row} view={view} start={48} />
                               <td className={`${td} text-right`} title={it.consumption ? undefined : 'Enter the consumption in the BOM first'}>{fmtQty(it.requiredQty)}</td>
                               <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
                                 {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
@@ -861,6 +931,7 @@ function PurchaseOrders({ user }) {
       ) : null}
 
       {/* ---------- PO list ---------- */}
+      {showHistory ? (
       <section className="rounded-md border border-zinc-300 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
           <div>
@@ -1009,11 +1080,12 @@ function PurchaseOrders({ user }) {
                               {editable ? 'Line total = stock adjusted + PO qty. Changing it recalculates the stock reservation.' : 'View only.'}
                             </p>
 
+                            <FieldPicker view={view} />
                             <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
-                              <table className="w-full min-w-[3200px] text-left text-xs">
+                              <table className="w-full min-w-max text-left text-xs">
                                 <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
                                   <tr>
-                                    <MatHead />
+                                    <MatHead view={view} />
                                     <th className={`${th} text-right`}>BOM required</th>
                                     <th className={`${th} text-right`}>Stock adjusted</th>
                                     <th className={`${th} text-right`}>PO qty</th>
@@ -1034,7 +1106,7 @@ function PurchaseOrders({ user }) {
                                     const over = round3(Math.max(got - l.qty, 0));
                                     return (
                                       <tr key={l.rowId} data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
-                                        <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} />
+                                        <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
                                         <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
                                         <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
                                         <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
@@ -1074,8 +1146,8 @@ function PurchaseOrders({ user }) {
                             </div>
 
                             {/* PO-wise stock adjustment history */}
-                            <div className="rounded-md border border-zinc-300 bg-white">
-                              <p className="border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700">Stock adjustment history of {po.poNo}</p>
+                            <details className="rounded-md border border-zinc-300 bg-white">
+                              <summary className="cursor-pointer bg-zinc-50 px-3 py-1.5 text-xs font-medium text-teal-800">Stock adjustment history dekhun ({history.length})</summary>
                               {history.length === 0 ? (
                                 <p className="px-3 py-3 text-xs text-zinc-500">No stock adjustment history.</p>
                               ) : (
@@ -1120,7 +1192,7 @@ function PurchaseOrders({ user }) {
                                   </table>
                                 </div>
                               )}
-                            </div>
+                            </details>
                           </td>
                         </tr>
                       ) : null}
@@ -1132,6 +1204,7 @@ function PurchaseOrders({ user }) {
           </table>
         </div>
       </section>
+      ) : null}
 
       {/* ---------- Full BOM (read-only) ---------- */}
       {bomView ? (
