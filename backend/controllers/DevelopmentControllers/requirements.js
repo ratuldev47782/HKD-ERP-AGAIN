@@ -133,10 +133,10 @@ async function withCalcs(bom) {
   const totals = await styleTotals(key);
   const orderQty = totals.get(keyOf(key.styleNo, key.modelCode, key.season))?.orderQty || 0;
   const rowIds = bom.rows.map((r) => r.rowId);
-  const [ordered, breakdown] = await Promise.all([orderedByRow(rowIds), poBreakdownByRow(rowIds)]);
+  const [ordered, breakdown, adjusted] = await Promise.all([orderedByRow(rowIds), poBreakdownByRow(rowIds), adjustedByRow(rowIds)]);
   const rows = bom.rows.map((r) => {
     const requiredQty = calcRequired(r, orderQty);
-    const stockQty = round3(Number(r.stockQty) || 0);
+    const stockQty = adjusted.get(r.rowId) || 0;
     const needQty = calcNeed(requiredQty, stockQty);
     const orderedQty = ordered.get(r.rowId) || 0;
     return { ...r, stockQty, requiredQty, needQty, orderedQty, remainingQty: round3(needQty - orderedQty), pos: breakdown.get(r.rowId) || [] };

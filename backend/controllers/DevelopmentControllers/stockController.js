@@ -217,7 +217,7 @@ async function poolsFor(keys) {
         .select('-ledger')
         .lean()
     : [];
-  const completed = await completedSet(list);
+  const completed = await completedSet([...list, ...docs]);
   const out = new Map();
   for (const k of list) {
     const id = poolKeyOf(k);

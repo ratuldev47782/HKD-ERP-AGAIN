@@ -307,6 +307,26 @@ styleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true });
 /* DevelopmentBOM                                                     */
 /* ------------------------------------------------------------------ */
 
+// Order Tracking sheet cells, typed by users.
+const trackSchema = new Schema(
+  {
+    responsible: String,
+    easySampleOrder: String,
+    labDipStatus: String,
+    awb: String,
+    parcelWeight: String,
+    dataSheet: String,
+    remarks: String,
+    etd: Date,
+    eta: Date,
+    atd: Date,
+    ata: Date,
+    updatedAt: Date,
+    updatedBy: String,
+  },
+  { _id: false }
+);
+
 const bomRowSchema = new Schema(
   {
     // Stable id of the row. Purchase orders point to it. Assigned by the server.
@@ -326,6 +346,7 @@ const bomRowSchema = new Schema(
     supplier: { type: String, trim: true, default: '', maxlength: 120 },
     countryOrigin: { type: String, trim: true, default: '', maxlength: 60 },
     stockQty: { type: Number, min: 0, default: 0 }, // stock in the store, edited on Material Purchase Orders
+    track: { type: trackSchema, default: undefined },
   },
   { _id: false }
 );
@@ -384,8 +405,10 @@ const poLineSchema = new Schema(
     unit: { type: String, required: true, trim: true, maxlength: 20 },
     requiredQty: { type: Number, default: 0 }, // snapshot of the BOM requirement when the PO was made
     unitPrice: { type: Number, min: 0, default: 0 },
-    qty: { type: Number, required: true, min: 0.001 },
-        stockQty: { type: Number, min: 0, default: 0 }, // stock taken from the shared pool for this line
+    qty: { type: Number, required: true, min: 0 }, // 0 = fully covered by stock
+    track: { type: trackSchema, default: undefined },
+    stockTrack: { type: trackSchema, default: undefined },
+    stockQty: { type: Number, min: 0, default: 0 }, // stock taken from the shared pool for this line
     stockSources: { type: [stockSourceSchema], default: [] }, // where it came from (used to give it back)
   },
   { _id: false }
@@ -498,8 +521,8 @@ const purchaseOrderSchema = new Schema(
     customer: { type: String, required: true, trim: true, maxlength: 80 },
     supplier: { type: String, required: true, trim: true, maxlength: 120 },
     status: { type: String, enum: ['Active', 'Cancelled'], default: 'Active' },
-    shippingTerm: { type: String, trim: true, enum: SHIPPING_TERMS, default: '' },
-    paymentTerms: { type: String, trim: true, enum: PAYMENT_TERMS, default: '' },
+    shippingTerm: { type: String, trim: true, enum: [...SHIPPING_TERMS, ''], default: '' },
+    paymentTerms: { type: String, trim: true, enum: [...PAYMENT_TERMS, ''], default: '' },
     piNo: { type: String, trim: true, default: '', maxlength: 60 },
     orderDate: { type: Date, required: true },
     etd: { type: Date, default: null },

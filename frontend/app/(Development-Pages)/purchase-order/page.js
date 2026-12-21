@@ -145,6 +145,7 @@ function PurchaseOrders({ user }) {
   const [picked, setPicked] = useState({});
   const [adj, setAdj] = useState({}); // rowId -> stock adjustment (string)
   const [qtys, setQtys] = useState({}); // rowId -> NEW PO qty (string)
+  const [off, setOff] = useState({}); // rowId -> true when unselected
   const [prices, setPrices] = useState({});
   const [matLoading, setMatLoading] = useState(false);
   const [seasons, setSeasons] = useState([]);
@@ -290,6 +291,7 @@ function PurchaseOrders({ user }) {
     setAdj({});
     setQtys({});
     setPrices({});
+    setOff({});
     setShippingTerm('');
     setPaymentTerms('');
     setBomView(null);
@@ -322,10 +324,14 @@ function PurchaseOrders({ user }) {
       .forEach((g) =>
         g.items.forEach((it) => {
           const k = poolKey(g, it);
-          if (!left.has(k)) left.set(k, it.pool?.available || 0);
+          const s = `all|${String(it.articleCode || '').toUpperCase()}`;
+          if (!left.has(k)) left.set(k, it.pool?.ownAvailable || 0);
+          if (!left.has(s)) left.set(s, it.pool?.releasedAvailable || 0);
           const rem = Math.max(it.remainingQty, 0);
-          const take = it.articleCode ? round3(Math.min(rem, left.get(k))) : 0;
-          left.set(k, round3(left.get(k) - take));
+          const take = it.articleCode ? round3(Math.min(rem, left.get(k) + left.get(s))) : 0;
+          const own = Math.min(take, left.get(k));
+          left.set(k, round3(left.get(k) - own));
+          left.set(s, round3(left.get(s) - (take - own)));
           a[it.rowId] = take > 0 ? String(take) : '';
           q[it.rowId] = round3(rem - take) > 0 ? String(round3(rem - take)) : '';
         })
@@ -398,15 +404,26 @@ function PurchaseOrders({ user }) {
 
   const adjNum = (it) => Number(adj[it.rowId]) || 0;
   // Stock is only reserved on lines that have a new PO qty.
-  const effAdj = (it) => (Number(qtys[it.rowId]) > 0 ? adjNum(it) : 0);
+  const effAdj = (it) => (off[it.rowId] ? 0 : adjNum(it));
 
-  const orderedLines = lines.filter(({ it }) => Number(qtys[it.rowId]) > 0);
+  const selected = lines.filter(({ it }) => !off[it.rowId]);
+  const orderedLines = selected.filter(({ it }) => Number(qtys[it.rowId]) > 0);
+  const stockLines = selected.filter(({ it }) => adjNum(it) > 0);
 
   // How much of a row's pool is left for it, after the OTHER rows of the same pool.
   const maxAdjFor = (g, it) => {
     const k = poolKey(g, it);
-    const others = lines.reduce((n, l) => (l.it.rowId !== it.rowId && poolKey(l.g, l.it) === k ? n + adjNum(l.it) : n), 0);
-    return Math.max(round3(Math.min(Math.max(it.remainingQty, 0), (it.pool?.available || 0) - others)), 0);
+    let same = 0;
+    const used = new Map(); // other styles using the same article
+    lines.forEach((l) => {
+      if (l.it.rowId === it.rowId || off[l.it.rowId] || !eq(l.it.articleCode, it.articleCode)) return;
+      const lk = poolKey(l.g, l.it);
+      if (lk === k) same += adjNum(l.it);
+      else used.set(lk, { n: (used.get(lk)?.n || 0) + adjNum(l.it), own: l.it.pool?.ownAvailable || 0 });
+    });
+    const shared = [...used.values()].reduce((n, u) => n + Math.max(u.n - u.own, 0), 0);
+    const free = (it.pool?.ownAvailable || 0) + Math.max((it.pool?.releasedAvailable || 0) - shared, 0) - same;
+    return Math.max(round3(Math.min(Math.max(it.remainingQty, 0), free)), 0);
   };
 
   const onAdj = (g, it, raw) => {
@@ -424,14 +441,14 @@ function PurchaseOrders({ user }) {
     const m = new Map();
     lines.forEach(({ g, it }) => {
       if (!it.articleCode || !it.pool) return;
-      const k = poolKey(g, it);
+      const k = it.pool.ownAvailable > EPS ? poolKey(g, it) : String(it.articleCode).toUpperCase();
       const p = m.get(k) || { key: k, articleCode: it.articleCode.toUpperCase(), season: g.season, ...it.pool, adjusting: 0 };
       p.adjusting = round3(p.adjusting + effAdj(it));
       m.set(k, p);
     });
     return [...m.values()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, adj, qtys]);
+  }, [lines, adj, qtys, off]);
 
   const unitTotals = useMemo(() => {
     const m = new Map();
@@ -440,17 +457,18 @@ function PurchaseOrders({ user }) {
   }, [orderedLines, qtys]);
   const poValue = orderedLines.reduce((n, { it }) => n + Number(qtys[it.rowId]) * (Number(prices[it.rowId]) || 0), 0);
 
-  const submit = async (e) => {
+  const submit = async (e, stockOnly = false) => {
     e.preventDefault();
+    const sending = stockOnly ? stockLines : orderedLines;
     if (!customer) return setMessage({ type: 'error', text: 'Select a buyer.' });
     if (!supplier) return setMessage({ type: 'error', text: 'Select a supplier.' });
     if (!season) return setMessage({ type: 'error', text: 'Select a season.' });
-    if (!shippingTerm) return setMessage({ type: 'error', text: 'Select a shipping term.' });
-    if (!paymentTerms) return setMessage({ type: 'error', text: 'Select payment terms.' });
-    if (orderedLines.length === 0) return setMessage({ type: 'error', text: 'Enter a new PO quantity for at least one material.' });
-    const noArticle = orderedLines.find(({ it }) => !it.articleCode);
+    if (!stockOnly && !shippingTerm) return setMessage({ type: 'error', text: 'Select a shipping term.' });
+    if (!stockOnly && !paymentTerms) return setMessage({ type: 'error', text: 'Select payment terms.' });
+    if (sending.length === 0) return setMessage({ type: 'error', text: stockOnly ? 'Select a material with a stock quantity.' : 'Select a material with a new PO quantity.' });
+    const noArticle = sending.find(({ it }) => !it.articleCode);
     if (noArticle) return setMessage({ type: 'error', text: `${noArticle.g.styleNo} / ${noArticle.it.materialName}: the BOM row has no Article Code. Add it in the BOM first.` });
-    const over = orderedLines.find(({ it }) => Number(qtys[it.rowId]) + adjNum(it) > Math.max(it.remainingQty, 0) + EPS);
+    const over = sending.find(({ it }) => (stockOnly ? 0 : Number(qtys[it.rowId])) + adjNum(it) > Math.max(it.remainingQty, 0) + EPS);
     if (over) return setMessage({ type: 'error', text: `${over.g.styleNo} / ${over.it.materialName}: stock + PO qty is more than the remaining ${fmtQty(over.it.remainingQty)}.` });
 
     setSaving(true);
@@ -465,13 +483,13 @@ function PurchaseOrders({ user }) {
           season,
           shippingTerm,
           paymentTerms,
-          lines: orderedLines.map(({ it }) => ({ rowId: it.rowId, qty: Number(qtys[it.rowId]), stockQty: adjNum(it), unitPrice: Number(prices[it.rowId]) || 0 })),
+          lines: sending.map(({ it }) => ({ rowId: it.rowId, qty: stockOnly ? 0 : Number(qtys[it.rowId]), stockQty: adjNum(it), unitPrice: Number(prices[it.rowId]) || 0 })),
         }),
       });
       const used = data.po.lines.reduce((n, l) => n + (l.stockQty || 0), 0);
-      setMessage({ type: 'ok', text: `Purchase order ${data.po.poNo} saved with ${data.po.lines.length} material line${data.po.lines.length === 1 ? '' : 's'}${used > 0 ? `, ${fmtQty(used)} taken from stock` : ''}.` });
-      resetForm();
-      setShowForm(false);
+      setMessage({ type: 'ok', text: `${stockOnly ? 'Stock booking' : 'Purchase order'} ${data.po.poNo} saved with ${data.po.lines.length} material line${data.po.lines.length === 1 ? '' : 's'}${used > 0 ? `, ${fmtQty(used)} taken from stock` : ''}.` });
+      await pickSeason(season); // form stays open for the remaining materials
+      setOff({});
       loadPos();
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -733,6 +751,7 @@ function PurchaseOrders({ user }) {
                   <table className="w-full min-w-[3600px] text-left text-[13px]">
                     <thead className={thead}>
                       <tr>
+                        <th className={th}>Select</th>
                         <MatHead />
                         <th className={`${th} text-right`}>BOM required</th>
                         <th className={`${th} text-right`}>Available stock</th>
@@ -748,7 +767,7 @@ function PurchaseOrders({ user }) {
                     <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
                       {lines.length === 0 ? (
                         <tr>
-                          <td colSpan={MAT_COLS.length + 9} className="px-4 py-8 text-center text-sm text-zinc-500">Select at least one style and model above.</td>
+                          <td colSpan={MAT_COLS.length + 10} className="px-4 py-8 text-center text-sm text-zinc-500">Select at least one style and model above.</td>
                         </tr>
                       ) : (
                         lines.map(({ g, it, row }) => {
@@ -759,6 +778,9 @@ function PurchaseOrders({ user }) {
                           const noArticle = !it.articleCode;
                           return (
                             <tr key={it.rowId} className="hover:bg-zinc-50">
+                              <td className={td}>
+                                <input type="checkbox" checked={!off[it.rowId]} onChange={(e) => setOff((m) => ({ ...m, [it.rowId]: !e.target.checked }))} aria-label={`Select ${g.styleNo} ${it.materialName}`} className="accent-teal-800" />
+                              </td>
                               <MatCells row={row} />
                               <td className={`${td} text-right`} title={it.consumption ? undefined : 'Enter the consumption in the BOM first'}>{fmtQty(it.requiredQty)}</td>
                               <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
@@ -825,10 +847,13 @@ function PurchaseOrders({ user }) {
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-zinc-200 px-4 py-3">
             <button type="button" onClick={() => setShowForm(false)} disabled={saving} className={btnSecondary}>Cancel</button>
+            <button type="button" onClick={(e) => submit(e, true)} disabled={saving || stockLines.length === 0} className={btnSecondary}>
+              Book from stock ({stockLines.length})
+            </button>
             <button type="submit" disabled={saving || orderedLines.length === 0} className={btnPrimary}>
               <span className="inline-flex items-center gap-2">
                 {saving ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
-                {saving ? 'Saving…' : 'Save purchase order'}
+                {saving ? 'Saving…' : `Save purchase order (${orderedLines.length})`}
               </span>
             </button>
           </div>

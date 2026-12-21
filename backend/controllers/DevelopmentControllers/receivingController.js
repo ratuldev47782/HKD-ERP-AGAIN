@@ -74,7 +74,7 @@ async function listReceivablePos(req, res, next) {
       .limit(300)
       .lean();
     res.json({
-      pos: pos.map((po) => {
+      pos: pos.filter((po) => po.lines.some((l) => l.qty > 0)).map((po) => {
         // Existing receiving entries of this PO (for the auto In date = ATA of the entry).
         const entries = new Map();
         for (const r of po.receipts || []) {
@@ -95,7 +95,7 @@ async function listReceivablePos(req, res, next) {
           customer: po.customer,
           supplier: po.supplier,
           orderDate: po.orderDate,
-          lines: po.lines,
+          lines: po.lines.filter((l) => l.qty > 0),
           received: Object.fromEntries(receivedMap(po)),
           entries: [...entries.values()],
         };
@@ -193,6 +193,7 @@ async function createReceipts(req, res, next) {
     for (const l of lines) {
       const poLine = po.lines.find((x) => x.rowId === l.rowId);
       if (!poLine) throw new HttpError(400, 'A material does not belong to this PO.');
+      if (!(poLine.qty > 0)) throw new HttpError(400, 'This material is fully covered by stock.');
       const qty = validQty(l.qty);
       // Reuse the receiving entry of the same PO + invoice + material (created on Order Tracking)
       // instead of adding a duplicate row. Qty of the same invoice is added to that entry.

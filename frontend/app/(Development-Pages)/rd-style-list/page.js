@@ -78,7 +78,7 @@ const tackpackChanged = (s) =>
 // Links to the other pages. The BOM page selects the style by id, the PO page filters by style no + model + season.
 const bomHref = (s) => `/bom-registration?style=${encodeURIComponent(s.id)}`;
 const poHref = (s) =>
-  `/puechase-order?styleNo=${encodeURIComponent(s.styleNo)}&modelCode=${encodeURIComponent(s.modelCode)}&season=${encodeURIComponent(s.season)}`;
+  `/purchase-order?styleNo=${encodeURIComponent(s.styleNo)}&modelCode=${encodeURIComponent(s.modelCode)}&season=${encodeURIComponent(s.season)}`;
 
 // Why a style cannot be deleted yet (null = it can).
 const deleteBlock = (s) => {

@@ -22,7 +22,7 @@
 const crypto = require('crypto');
 const { DevelopmentStyle, DevelopmentBom } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
-const { norm, bomNoOf, fmtList, orderedByRow, ensureRowIds, withCalcs, usageOf } = require('./requirements');
+const { norm, bomNoOf, fmtList, orderedByRow, adjustedByRow, ensureRowIds, withCalcs, usageOf } = require('./requirements');
 
 const FIELDS = [
   'category',
@@ -97,14 +97,17 @@ async function saveBom(req, res, next) {
       clean.gmtsModel = key.modelCode; // "Model" is always the registered style's model code
       const keep = r.rowId && knownIds.has(r.rowId) && !seen.has(r.rowId);
       clean.rowId = keep ? r.rowId : crypto.randomUUID();
+      const prev = keep && oldRows.find((o) => o.rowId === r.rowId);
+      if (prev) Object.assign(clean, { track: prev.track, stockQty: prev.stockQty }); // keep tracking notes on BOM save
       seen.add(clean.rowId);
       return clean;
     });
 
     // Rows already used on purchase orders are protected.
-    const ordered = await orderedByRow(oldRows.map((r) => r.rowId));
+    const oldIds = oldRows.map((r) => r.rowId);
+    const [ordered, booked] = await Promise.all([orderedByRow(oldIds), adjustedByRow(oldIds)]);
     for (const old of oldRows) {
-      if (!(ordered.get(old.rowId) > 0)) continue;
+      if (!(ordered.get(old.rowId) > 0 || booked.get(old.rowId) > 0)) continue;
       const next = rows.find((r) => r.rowId === old.rowId);
       if (!next) {
         throw new HttpError(409, `"${old.materialName}" is on a purchase order and cannot be deleted. Cancel the PO first.`);

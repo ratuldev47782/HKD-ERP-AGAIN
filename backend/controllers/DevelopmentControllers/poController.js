@@ -115,9 +115,9 @@ async function loadRowInfo(rowIds) {
   return out;
 }
 
-async function nextPoNo() {
+async function nextPoNo(type = 'PO') {
   const d = new Date();
-  const prefix = `PO-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
+  const prefix = `${type}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
   const last = await DevelopmentPurchaseOrder.findOne({ poNo: new RegExp(`^${prefix}`) }).sort({ poNo: -1 }).select('poNo').lean();
   const n = last ? Number(last.poNo.slice(prefix.length)) + 1 : 1;
   return `${prefix}${String(n).padStart(4, '0')}`;
@@ -203,8 +203,9 @@ async function createPo(req, res, next) {
 
     const shippingTerm = String(req.body.shippingTerm || '').trim();
     const paymentTerms = String(req.body.paymentTerms || '').trim();
-    if (!SHIPPING_TERMS.includes(shippingTerm)) throw new HttpError(400, 'Select a shipping term.');
-    if (!PAYMENT_TERMS.includes(paymentTerms)) throw new HttpError(400, 'Select payment terms.');
+    const stockOnly = Array.isArray(req.body.lines) && req.body.lines.length > 0 && req.body.lines.every((l) => !(Number(l.qty) > 0));
+    if (!stockOnly && !SHIPPING_TERMS.includes(shippingTerm)) throw new HttpError(400, 'Select a shipping term.');
+    if (!stockOnly && !PAYMENT_TERMS.includes(paymentTerms)) throw new HttpError(400, 'Select payment terms.');
 
     const orderDate = new Date(req.body.orderDate || Date.now());
     const etd = toDateOrNull(req.body.etd, 'ETD');
@@ -219,7 +220,7 @@ async function createPo(req, res, next) {
       const qty = round3(Number(l.qty));
       const stockWanted = round3(Number(l.stockQty) || 0);
       const price = Number(l.unitPrice) || 0;
-      if (!l.rowId || !(qty > 0)) throw new HttpError(400, 'Every line needs a new PO quantity greater than 0.');
+      if (!l.rowId || !(qty >= 0) || !(qty > 0 || stockWanted > 0)) throw new HttpError(400, 'Every line needs a PO quantity or a stock quantity.');
       if (stockWanted < 0) throw new HttpError(400, 'Stock adjustment cannot be negative.');
       if (price < 0) throw new HttpError(400, 'Unit price cannot be negative.');
       if (wanted.has(l.rowId)) throw new HttpError(400, 'The same material is listed twice.');
@@ -249,7 +250,7 @@ async function createPo(req, res, next) {
     const by = whoIs(req.currentUser); // never trusted from the browser
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const poNo = await nextPoNo();
+      const poNo = await nextPoNo(stockOnly ? 'STK' : 'PO');
       const reservations = []; // for rollback
       try {
         const lines = [];
@@ -358,7 +359,7 @@ async function findOwnPo(req) {
 }
 
 const isOwnerOrAdmin = (po, user) => String(po.registeredBy?.userId) === String(user._id) || isAdmin(user);
-const validReceipts = (po) => (po.receipts || []).filter((r) => !r.voided);
+const validReceipts = (po) => (po.receipts || []).filter((r) => !r.voided && Number(r.qty) > 0);
 
 function assertNoShipmentsOrReceipts(po, action) {
   if ((po.shipments || []).length) {
@@ -449,8 +450,7 @@ async function updatePoLine(req, res, next) {
         newQ = round3(Q + delta - r.qty); // what the pool could not cover is bought
         sources = mergeSources(sources, r.sources);
       } else if (delta < -EPS) {
-        newQ = Math.max(round3(total - S), MIN_QTY);
-        if (newQ > total) newQ = total;
+        newQ = Math.max(round3(total - S), 0);
         newS = round3(total - newQ);
         const give = round3(S - newS);
         if (give > EPS) {

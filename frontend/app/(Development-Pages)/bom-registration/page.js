@@ -441,7 +441,7 @@ function BomRegistration({ user }) {
       if (tc !== ci || tk !== c || !(tr > r)) return;
       setRows(base.map((x, i) => {
         const n = idxs.indexOf(i);
-        return n > r && n <= tr && !(x.orderedQty > 0 && (key === 'supplier' || key === 'unit')) ? { ...x, [key]: v } : x;
+        return n > r && n <= tr && !((x.orderedQty > 0 || x.stockQty > 0) && (key === 'supplier' || key === 'unit')) ? { ...x, [key]: v } : x;
       }));
       setDirty(true);
     };
@@ -708,8 +708,8 @@ function BomRegistration({ user }) {
                             items.map(({ row, i }, r) => {
                               const required = requiredOf(row);
                               const ordered = Number(row.orderedQty) || 0;
-                              const remaining = round3(required - ordered);
-                              const locked = ordered > 0; // on a purchase order
+                              const remaining = round3(required - ordered - (Number(row.stockQty) || 0));
+                              const locked = ordered > 0 || Number(row.stockQty) > 0; // on a purchase order
                               return (
                                 <tr key={row.rowId || `new-${i}`}>
                                   <td className="border border-zinc-300 bg-zinc-100 text-center text-[11px] tabular-nums text-zinc-500">{r + 1}</td>
