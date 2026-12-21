@@ -338,13 +338,14 @@ function RdStyleList({ user }) {
     setStyles((prev) => prev.map((s) => (s.id === styleId ? { ...s, tackpack } : s)));
 
   const removeTackpack = async (s) => {
-    if (!window.confirm(`Remove the Tackpack of style ${s.styleNo} / ${s.modelCode} (${s.season})?\n\nThe file is deleted.`)) return;
+    if (!window.confirm(`Remove the Tackpack of style ${s.styleNo} / ${s.modelCode} (${s.season})?\n\nThe file stays in the version history.`)) return;
     setMessage(null);
     try {
       const res = await fetch(`${API}/styles/${s.id}/tackpack`, { method: 'DELETE', headers: authHeaders(user) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || data.message || 'Could not remove the Tackpack.');
       updateTackpack(s.id, null);
+      load(user);
       setMessage({ type: 'ok', text: `Tackpack removed from style ${s.styleNo} / ${s.modelCode} (${s.season}).` });
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -757,25 +758,25 @@ function RdStyleList({ user }) {
                   </div>
 
                   <div className="min-w-0 grow basis-64 space-y-2 xl:grow-0">
-                    {s.tackpack ? (
-                      <div>
-                        <a href={`${API_URL}${s.tackpack.path}`} className="inline-flex items-center gap-1.5 font-medium text-teal-800 hover:underline">
+                    {(s.techpackVersions?.length ? [...s.techpackVersions].sort((a, b) => b.version - a.version) : s.tackpack ? [s.tackpack] : []).map((v) => (
+                      <div key={v.path}>
+                        <a href={API_URL + v.path} className="inline-flex items-center gap-1.5 font-medium text-teal-800 hover:underline">
                           <FileDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          {s.tackpack.fileName}
+                          V-{v.version || 1}: {v.fileName}
                         </a>
                         <p className="text-[11px] text-zinc-500">
-                          {fmtSize(s.tackpack.size)} · {fmtDate(s.tackpack.uploadedAt)}
-                          {s.tackpack.uploadedBy ? ` · by ${s.tackpack.uploadedBy}` : ''}
-                          {s.tackpack.version > 1 ? ` · v${s.tackpack.version}` : ''}
+                          {fmtSize(v.size)} · {fmtDate(v.uploadedAt)}
+                          {v.uploadedBy ? ' · by ' + v.uploadedBy : ''}
+                          {v.path === s.tackpack?.path ? ' · current' : ''}
                         </p>
                       </div>
-                    ) : null}
+                    ))}
                     <p className={`text-xs font-medium ${changed ? 'text-amber-800' : sent ? 'text-teal-800' : 'text-zinc-500'}`}>
                       {changed ? 'Tackpack changed. Send again to update CAD.' : sent ? `Sent to CAD ${fmtDate(s.cad.sentAt)}` : 'Not sent to CAD yet'}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       <button type="button" onClick={() => setTackpackFor(s)} className={btnSmall}>
-                        {s.tackpack ? 'Replace Tackpack' : 'Upload Tackpack'}
+                        {s.tackpack || s.techpackVersions?.length ? 'Upload new version' : 'Upload Tackpack'}
                       </button>
                       {s.tackpack ? (
                         <button type="button" onClick={() => removeTackpack(s)} className={btnSmallDanger}>Remove Tackpack</button>
@@ -823,6 +824,7 @@ function RdStyleList({ user }) {
               text: `Tackpack ${tackpack.fileName} (${fmtSize(tackpack.size)}) saved for style ${tackpackFor.styleNo} / ${tackpackFor.modelCode} (${tackpackFor.season}).`,
             });
             setTackpackFor(null);
+            load(user);
           }}
         />
       ) : null}

@@ -1,13 +1,14 @@
 // frontend/app/(CAD-Pages)/cad-tackpack/page.js
 'use client';
 
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
 const inputCls = 'w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[13px] outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/25';
-const btn = 'rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 focus-visible:ring-2 focus-visible:ring-teal-700/40 disabled:opacity-60';
-const td = 'border-b border-zinc-200 px-3 py-2 align-top';
-const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+const btn = 'rounded border border-zinc-300 bg-white px-1.5 text-[11px] font-medium text-teal-800 hover:bg-teal-50 focus-visible:ring-2 focus-visible:ring-teal-700/40';
+const cell = 'border-b border-r border-zinc-300 px-1.5 py-0.5 whitespace-nowrap';
+const head = `${cell} sticky top-0 z-10 bg-zinc-100 text-center font-semibold`;
+const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
 
 // [status key or null, date key, label, options]
 const FIELDS = [
@@ -19,6 +20,8 @@ const FIELDS = [
   [null, 'sampleDate', 'Sample submission (planned)'],
   [null, 'actualDate', 'Actual submission'],
 ];
+
+const HEADERS = ['Model', 'Season', 'Brand', 'Color', 'Developer', 'HKD developer', 'Sample type', 'Description', 'Tackpack', 'TP date', 'File', 'Pattern', 'Pattern date', 'BOM', 'BOM date', 'Material in-house', 'Dev request', 'Sample planned', 'Actual submit', 'Remark'];
 
 const latestOf = (s) => Math.max(0, ...s.versions.map((v) => v.version));
 const noticesOf = (s) => [
@@ -55,7 +58,7 @@ function Editor({ record: { style, status }, call, onSaved }) {
   ];
 
   return (
-    <div className="space-y-4 bg-zinc-50 p-4">
+    <div className="space-y-4 p-4">
       <dl className="grid grid-cols-2 gap-2 md:grid-cols-5">
         {info.map(([l, v]) => (
           <div key={l}><dt className="text-[11px] text-zinc-500">{l}</dt><dd className="break-words">{v || '—'}</dd></div>
@@ -146,16 +149,17 @@ function CadTackpack({ user }) {
     return words.every((w) => text.includes(w));
   });
   const notices = records.flatMap((r) => noticesOf(r.status).map((text) => ({ text, style: r.style })));
+  const selected = records.find((r) => r.style.id === open);
 
   return (
     <div className="text-[13px] text-zinc-900">
       <h2 className="mb-3 text-2xl font-semibold">CAD Tackpack List</h2>
 
       {notices.length ? (
-        <ul role="status" className="mb-3 max-h-40 overflow-auto rounded-md border border-l-4 border-zinc-300 border-l-amber-600 bg-white">
+        <ul role="status" className="mb-3 max-h-24 overflow-auto rounded-md border border-l-4 border-zinc-300 border-l-amber-600 bg-white text-xs">
           {notices.map((n) => (
             <li key={n.style.id + n.text}>
-              <button type="button" onClick={() => { setQuery(''); setOpen(n.style.id); }} className="w-full px-3 py-1.5 text-left hover:bg-amber-50">
+              <button type="button" onClick={() => setOpen(n.style.id)} className="w-full px-3 py-1 text-left hover:bg-amber-50">
                 <b>{n.style.styleNo} / {n.style.modelCode} / {n.style.season}</b>: {n.text}
               </button>
             </li>
@@ -166,39 +170,57 @@ function CadTackpack({ user }) {
       <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search" placeholder="Search style, model, season, brand" className={`${inputCls} mb-3 max-w-md`} />
       {error ? <p role="alert" className="mb-2 text-red-700">{error}</p> : null}
 
-      <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
-        <table className="w-full min-w-[900px] text-left">
-          <thead className="bg-zinc-50 text-zinc-500">
-            <tr>{['Style no', 'Model', 'Season', 'Tackpack', 'Pattern', 'BOM', 'Material in-house', ''].map((h) => <th key={h} className={td}>{h}</th>)}</tr>
+      <div className="max-h-[70vh] overflow-auto rounded-md border border-zinc-300 bg-white">
+        <table className="w-full min-w-max border-separate border-spacing-0 text-left text-[11px]">
+          <thead>
+            <tr>
+              <th className={`${head} left-0 !z-20`}>Style no</th>
+              {HEADERS.map((h) => <th key={h} className={head}>{h}</th>)}
+            </tr>
           </thead>
-          <tbody>
-            {shown.map((r) => {
-              const { style: s, status: st } = r;
+          <tbody className="tabular-nums">
+            {shown.map(({ style: s, status: st }) => {
               const latest = latestOf(st);
+              const file = st.versions.find((v) => v.version === latest);
+              const isNew = latest > st.seenVersion;
+              const cells = [
+                s.modelCode, s.season, s.brandName, s.colorName, s.buyerDeveloper, s.hkdDeveloper, s.sampleType,
+                <div key="d" title={s.description} className="max-w-[180px] truncate">{s.description}</div>,
+                !latest ? 'No file' : isNew ? <b key="n" className="text-amber-700">New V-{latest}</b> : st.tackpackStatus,
+                fmt(st.tackpackDate),
+                file ? <a key="f" href={`${API_URL}${file.path}`} target="_blank" rel="noreferrer" className="text-teal-800 underline">V-{latest}</a> : '—',
+                st.patternStatus, fmt(st.patternDate),
+                st.bomStatus, fmt(st.bomDate),
+                st.materialReadyAt || st.materialDate ? fmt(st.materialReadyAt || st.materialDate) : 'Pending',
+                fmt(st.devRequestDate), fmt(st.sampleDate), fmt(st.actualDate),
+                <div key="r" title={st.remark} className="max-w-[180px] truncate">{st.remark}</div>,
+              ];
               return (
-                <Fragment key={s.id}>
-                  <tr>
-                    <td className={`${td} font-semibold`}>{s.styleNo}</td>
-                    <td className={td}>{s.modelCode}</td>
-                    <td className={td}>{s.season}</td>
-                    <td className={td}>
-                      {!latest ? 'No file' : latest > st.seenVersion ? `New Techpack Updated with V-${latest}` : `${st.tackpackStatus} (V-${latest})`}
-                    </td>
-                    <td className={td}>{st.patternStatus}</td>
-                    <td className={td}>{st.bomStatus}</td>
-                    <td className={td}>{st.materialReadyAt ? fmt(st.materialReadyAt) : 'Pending'}</td>
-                    <td className={td}>
-                      <button type="button" aria-expanded={open === s.id} onClick={() => setOpen(open === s.id ? null : s.id)} className={btn}>{open === s.id ? 'Close' : 'Update'}</button>
-                    </td>
-                  </tr>
-                  {open === s.id ? <tr><td colSpan={8} className={td}><Editor record={r} call={call} onSaved={load} /></td></tr> : null}
-                </Fragment>
+                <tr key={s.id} className="group">
+                  <td className={`${cell} sticky left-0 bg-white font-semibold group-hover:bg-teal-50`}>
+                    <button type="button" onClick={() => setOpen(s.id)} className={`${btn} mr-2`}>Update</button>
+                    {s.styleNo}
+                  </td>
+                  {cells.map((c, i) => <td key={HEADERS[i]} className={`${cell} group-hover:bg-teal-50`}>{c || '—'}</td>)}
+                </tr>
               );
             })}
-            {!shown.length ? <tr><td colSpan={8} className="px-4 py-10 text-center text-zinc-500">{loading ? 'Loading…' : 'No styles found.'}</td></tr> : null}
+            {!shown.length ? <tr><td colSpan={HEADERS.length + 1} className="px-4 py-10 text-center text-zinc-500">{loading ? 'Loading…' : 'No styles found.'}</td></tr> : null}
           </tbody>
         </table>
       </div>
+
+      {selected ? (
+        <div role="dialog" aria-modal="true" aria-label={`Style ${selected.style.styleNo}`} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-5xl overflow-auto rounded-md bg-white">
+            <div className="flex justify-between border-b border-zinc-200 px-4 py-2">
+              <h3 className="font-semibold">{selected.style.styleNo} / {selected.style.modelCode} / {selected.style.season}</h3>
+              <button type="button" onClick={() => setOpen(null)} className={btn}>Close</button>
+            </div>
+            <Editor key={selected.style.id} record={selected} call={call} onSaved={load} />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
