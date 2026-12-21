@@ -14,11 +14,11 @@ const btnSecondary = `rounded-md border border-zinc-300 bg-white px-4 py-2 text-
 const btnSmall = `rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 ${focus}`;
 const btnDanger = `rounded-md border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60 ${focus}`;
 const btnPrimary = `rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-60 ${focus}`;
-const th = 'px-3 py-2.5 font-medium whitespace-nowrap';
-const td = 'px-3 py-2 align-top';
+const th = 'border-b border-r border-zinc-300 bg-zinc-100 px-1.5 py-0.5 text-center font-semibold whitespace-nowrap';
+const td = 'h-[22px] max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-zinc-300 px-1.5 py-0.5 align-middle';
 const thead = 'sticky top-0 z-10 border-b border-zinc-300 bg-zinc-50 text-zinc-500';
 const labelCls = 'mb-0.5 block text-xs font-medium text-zinc-700';
-const cellInput = `${inputCls} text-right tabular-nums`;
+const cellInput = 'h-[19px] w-[72px] border border-zinc-300 bg-white px-1 text-right text-[11px] tabular-nums outline-none focus:border-teal-700 disabled:bg-zinc-50 disabled:text-zinc-500';
 
 const API = `${API_URL}/api`;
 
@@ -51,9 +51,9 @@ const MAT_COLS = [
   { key: 'season', label: 'Season', cls: 'whitespace-nowrap' },
   { key: 'category', label: 'Category', cls: 'whitespace-nowrap' },
   { key: 'gmtsModel', label: 'GMTS model' },
-  { key: 'materialName', label: 'Material name', cls: 'min-w-[160px]' },
+  { key: 'materialName', label: 'Material name' },
   { key: 'materialModelCode', label: 'Material model code' },
-  { key: 'materialDescription', label: 'Material description', cls: 'min-w-[220px] max-w-[280px] whitespace-pre-wrap text-zinc-700' },
+  { key: 'materialDescription', label: 'Material description' },
   { key: 'articleCode', label: 'Article code', cls: 'whitespace-nowrap font-semibold' },
   { key: 'materialColorName', label: 'Material color' },
   { key: 'cuttableWidth', label: 'Cuttable width' },
@@ -72,7 +72,7 @@ const matValue = (col, row) => {
 };
 
 /* ---------- fields: show / freeze ---------- */
-const COL_W = 150;
+const COL_W = 110;
 const DEFAULT_COLS = { show: ['styleNo', 'materialName', 'materialColorName', 'size', 'unit'], pin: ['styleNo', 'materialName'] };
 const ALL_VIEW = { list: MAT_COLS, cols: { pin: [] } };
 
@@ -118,7 +118,7 @@ const MatCells = ({ row, view = ALL_VIEW, start = 0, bg = 'bg-white' }) =>
   view.list.map((c, i) => {
     const pinned = view.cols.pin.includes(c.key);
     return (
-      <td key={c.key} style={pinned ? pinStyle(i, start) : undefined} className={`${td} ${c.num ? 'text-right' : ''} ${pinned ? `z-[1] break-words border-r border-zinc-200 ${bg}` : c.cls || ''}`}>
+      <td key={c.key} title={String(matValue(c, row))} style={pinned ? pinStyle(i, start) : undefined} className={`${td} ${c.num ? 'text-right' : ''} ${pinned ? `z-[1] break-words border-r border-zinc-200 ${bg}` : c.cls || ''}`}>
         {matValue(c, row)}
       </td>
     );
@@ -782,7 +782,7 @@ function PurchaseOrders({ user }) {
                       Stock available <span className="font-normal text-zinc-500">· received material of this style, model and season + material of completed seasons (any season), shared by all buyers</span>
                     </p>
                     <div className="overflow-auto">
-                      <table className="w-full min-w-[760px] text-left text-xs">
+                      <table className="w-full min-w-[760px] text-left border-separate border-spacing-0 text-[11px]">
                         <thead className="border-b border-zinc-200 text-zinc-500">
                           <tr>
                             <th className={th}>Article code</th>
@@ -818,7 +818,7 @@ function PurchaseOrders({ user }) {
 
                 <FieldPicker view={view} />
                 <div className="max-h-[65vh] overflow-auto rounded-md border border-zinc-300">
-                  <table className="w-full min-w-max text-left text-[13px]">
+                  <table className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
                     <thead className={thead}>
                       <tr>
                         <th className={`${th} sticky left-0 z-20 bg-zinc-100`} style={{ width: 48, minWidth: 48 }}>Select</th>
@@ -856,7 +856,7 @@ function PurchaseOrders({ user }) {
                               <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
                                 {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
                               </td>
-                              <td className={`${td} w-28`}>
+                              <td className={`${td}`}>
                                 <input
                                   type="text"
                                   inputMode="decimal"
@@ -871,7 +871,7 @@ function PurchaseOrders({ user }) {
                               <td className={`${td} text-right`}>{fmtQty(it.stockQty)}</td>
                               <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
                               <td className={`${td} text-right font-semibold ${none ? 'text-zinc-500' : 'text-teal-800'}`}>{fmtQty(remaining)}</td>
-                              <td className={`${td} w-32`}>
+                              <td className={`${td}`}>
                                 <input
                                   type="number"
                                   min={0}
@@ -884,7 +884,7 @@ function PurchaseOrders({ user }) {
                                   className={`${cellInput} ${over ? 'border-red-700 text-red-700' : ''}`}
                                 />
                               </td>
-                              <td className={`${td} w-28`}>
+                              <td className={`${td}`}>
                                 <input
                                   type="text"
                                   inputMode="decimal"
@@ -998,7 +998,7 @@ function PurchaseOrders({ user }) {
         </div>
 
         <div className="overflow-auto">
-          <table className="w-full min-w-[1200px] text-left text-[13px]">
+          <table className="w-full min-w-[1200px] text-left border-separate border-spacing-0 text-[11px]">
             <thead className={thead}>
               <tr>
                 <th className={`${th} w-8`} />
@@ -1082,7 +1082,7 @@ function PurchaseOrders({ user }) {
 
                             <FieldPicker view={view} />
                             <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
-                              <table className="w-full min-w-max text-left text-xs">
+                              <table className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
                                 <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
                                   <tr>
                                     <MatHead view={view} />
@@ -1110,7 +1110,7 @@ function PurchaseOrders({ user }) {
                                         <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
                                         <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
                                         <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
-                                        <td className={`${td} w-44`}>
+                                        <td className={`${td}`}>
                                           {editable ? (
                                             <div className="flex items-center gap-1.5">
                                               <input
@@ -1152,7 +1152,7 @@ function PurchaseOrders({ user }) {
                                 <p className="px-3 py-3 text-xs text-zinc-500">No stock adjustment history.</p>
                               ) : (
                                 <div className="overflow-auto">
-                                  <table className="w-full min-w-[1400px] text-left text-xs">
+                                  <table className="w-full min-w-[1400px] text-left border-separate border-spacing-0 text-[11px]">
                                     <thead className="border-b border-zinc-200 text-zinc-500">
                                       <tr>
                                         <th className={th}>Date</th>
@@ -1223,7 +1223,7 @@ function PurchaseOrders({ user }) {
               </button>
             </div>
             <div className="overflow-auto">
-              <table className="w-full min-w-[2700px] text-left text-xs">
+              <table className="w-full min-w-[2700px] text-left border-separate border-spacing-0 text-[11px]">
                 <thead className={thead}>
                   <tr>
                     <MatHead />
