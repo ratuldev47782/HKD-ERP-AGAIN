@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { ClipboardList, Download, FlaskConical, Home, Loader2, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Ruler, Tag, Users, X, ArrowDownUp } from 'lucide-react';
+import { Boxes, ClipboardCheck, ClipboardList, FileText, FlaskConical, LayoutDashboard, Loader2, LogOut, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, Route, Ruler, Shirt, ShoppingBag, ShoppingCart, Truck, Users, X } from 'lucide-react';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -14,40 +14,40 @@ export const isAdminUser = (user) => isAdminRole(user?.work?.role);
 
 /* ---------- navigation ---------- */
 const GROUPS = [
-  { id: 'main', links: [{ href: '/', label: 'Dashboard', icon: Home }] },
+  { id: 'main', links: [{ href: '/', label: 'Dashboard', icon: LayoutDashboard }] },
   {
     id: 'dev',
     title: 'Development Pages',
     links: [
       { href: '/rd-style-list', label: 'R&D Style List', icon: FlaskConical },
       { href: '/bom-registration', label: 'Development BOM', icon: ClipboardList },
-      { href: '/purchase-order', label: 'Material POs', icon: ArrowDownUp },
-      { href: '/material-receiving-store', label: 'Material Receiving Store', icon: ArrowDownUp },
-      { href: '/stock-management', label: 'Stock Management', icon: ArrowDownUp },
-      { href: '/development-order-tracking', label: 'Order Tracking', icon: ArrowDownUp },
+      { href: '/purchase-order', label: 'Material POs', icon: ShoppingCart },
+      { href: '/material-receiving-store', label: 'Material Receiving Store', icon: PackageCheck },
+      { href: '/stock-management', label: 'Stock Management', icon: Boxes },
+      { href: '/development-order-tracking', label: 'Order Tracking', icon: Route },
     ],
   },
   {
     id: 'sales',
     title: 'Sales Pages',
     links: [
-      { href: '/sales-style-list', label: 'Style List', icon: Tag },
-      { href: '/booking-bom', label: 'Booking / BOM', icon: ClipboardList },
+      { href: '/sales-style-list', label: 'Style List', icon: Shirt },
+      { href: '/booking-bom', label: 'Booking / BOM', icon: ClipboardCheck },
     ],
   },
   {
     id: 'mc',
     title: 'MC Pages',
     links: [
-      { href: '/mc-purchase-order', label: 'MC Purchase Orders', icon: ArrowDownUp },
-      { href: '/mc-order-tracking', label: 'MC Order Tracking', icon: ClipboardList },
+      { href: '/mc-purchase-order', label: 'MC Purchase Orders', icon: ShoppingBag },
+      { href: '/mc-order-tracking', label: 'MC Order Tracking', icon: Truck },
     ],
   },
   {
     id: 'cad',
     title: 'CAD Pages',
     links: [
-      { href: '/cad-tackpack', label: 'CAD Tackpack', icon: Download },
+      { href: '/cad-tackpack', label: 'CAD Tackpack', icon: FileText },
       { href: '/cad-bom', label: 'CAD BOM', icon: Ruler },
     ],
   },
