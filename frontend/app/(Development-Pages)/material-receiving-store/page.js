@@ -27,7 +27,6 @@ const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day:
 const toInput = (v) => (v ? String(v).slice(0, 10) : '');
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
-const LAB_DIP_STATUSES = ['Validated', 'Not Validated', 'N/A', 'Pending'];
 
 function Receiving({ user }) {
   const [pos, setPos] = useState([]);
@@ -40,15 +39,13 @@ function Receiving({ user }) {
   const [poId, setPoId] = useState('');
   const [invoice, setInvoice] = useState('');
   const [inDate, setInDate] = useState(todayISO());
-  const [awb, setAwb] = useState('');
-  const [labDip, setLabDip] = useState('');
   const [recv, setRecv] = useState({}); // rowId -> qty text
   const [saving, setSaving] = useState(false);
 
   // history
   const [histQuery, setHistQuery] = useState('');
   const [showVoided, setShowVoided] = useState(false);
-  const [editing, setEditing] = useState(null); // { poId, receiptId, supplierInvoiceNo, inDate, qty, awb, labDipStatus, label }
+  const [editing, setEditing] = useState(null); // { poId, receiptId, supplierInvoiceNo, inDate, qty, label }
   const [busy, setBusy] = useState(false);
 
   const call = useCallback(
@@ -91,8 +88,6 @@ function Receiving({ user }) {
     if (!matchedEntry) return;
     const d = toInput(matchedEntry.ata || matchedEntry.inDate);
     if (d) setInDate(d);
-    if (matchedEntry.awb) setAwb(matchedEntry.awb);
-    if (matchedEntry.labDipStatus) setLabDip(matchedEntry.labDipStatus);
   }, [matchedEntry]);
 
   const poMatches = useMemo(() => {
@@ -128,16 +123,12 @@ function Receiving({ user }) {
           poId: po.id,
           supplierInvoiceNo: invoice.trim(),
           inDate,
-          awb: awb.trim(),
-          labDipStatus: labDip,
           lines: entered.map((l) => ({ rowId: l.rowId, qty: Number(recv[l.rowId]) })),
         }),
       });
       setMessage({ type: 'ok', text: `${entered.length} receiving entr${entered.length === 1 ? 'y' : 'ies'} saved for ${po.poNo}, invoice ${invoice.trim()}.` });
       setRecv({});
       setInvoice('');
-      setAwb('');
-      setLabDip('');
       await reload();
     } catch (err) {
       setMessage({ type: 'error', text: err.message });
@@ -157,8 +148,6 @@ function Receiving({ user }) {
           supplierInvoiceNo: editing.supplierInvoiceNo,
           inDate: editing.inDate,
           qty: Number(editing.qty),
-          awb: editing.awb || '',
-          labDipStatus: editing.labDipStatus || '',
         }),
       });
       setEditing(null);
@@ -189,7 +178,7 @@ function Receiving({ user }) {
     return receipts.filter(
       (r) =>
         (showVoided || !r.voided) &&
-        (!t || [r.poNo, r.buyer, r.styleNo, r.modelCode, r.season, r.articleCode, r.materialName, r.supplierInvoiceNo, r.awb, r.labDipStatus].some((v) => (v || '').toLowerCase().includes(t)))
+        (!t || [r.poNo, r.buyer, r.styleNo, r.modelCode, r.season, r.articleCode, r.materialName, r.supplierInvoiceNo].some((v) => (v || '').toLowerCase().includes(t)))
     );
   }, [receipts, histQuery, showVoided]);
 
@@ -252,20 +241,6 @@ function Receiving({ user }) {
             <div>
               <label className={labelCls}>In date<span className="text-red-700"> *</span></label>
               <input type="date" value={inDate} onChange={(e) => setInDate(e.target.value)} className={`${inputCls} tabular-nums`} />
-            </div>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-3">
-            <div>
-              <label className={labelCls}>AWB</label>
-              <input value={awb} onChange={(e) => setAwb(e.target.value)} placeholder="AWB no" className={inputCls} />
-            </div>
-            <div>
-              <label className={labelCls}>Lab Dip Status</label>
-              <select value={labDip} onChange={(e) => setLabDip(e.target.value)} className={inputCls}>
-                <option value="">Select status</option>
-                {LAB_DIP_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
             </div>
           </div>
 
@@ -366,8 +341,6 @@ function Receiving({ user }) {
                 <th className={th}>Material</th>
                 <th className={th}>Supplier invoice</th>
                 <th className={th}>In date</th>
-                <th className={th}>AWB</th>
-                <th className={th}>Lab Dip Status</th>
                 <th className={`${th} text-right`}>Received</th>
                 <th className={`${th} text-right`}>Over-delivery</th>
                 <th className={`${th} text-right`}>Total on PO line</th>
@@ -377,9 +350,9 @@ function Receiving({ user }) {
             </thead>
             <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
               {loading ? (
-                <tr><td colSpan={16} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                <tr><td colSpan={14} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
               ) : shown.length === 0 ? (
-                <tr><td colSpan={16} className="px-4 py-12 text-center text-sm text-zinc-500">No receiving entries yet.</td></tr>
+                <tr><td colSpan={14} className="px-4 py-12 text-center text-sm text-zinc-500">No receiving entries yet.</td></tr>
               ) : (
                 shown.map((r) => (
                   <tr key={r.receiptId} className={`hover:bg-zinc-50 ${r.voided ? 'text-zinc-400 line-through' : ''}`} title={r.voided ? `Voided${r.voidReason ? `: ${r.voidReason}` : ''}` : undefined}>
@@ -392,12 +365,6 @@ function Receiving({ user }) {
                     <td className={td}>{r.materialName}</td>
                     <td className={td}>{r.supplierInvoiceNo}</td>
                     <td className={`${td} whitespace-nowrap`}>{fmtDate(r.inDate)}</td>
-                    <td className={td}>{r.awb || '—'}</td>
-                    <td className={td}>
-                      {r.labDipStatus ? (
-                        <span className={`rounded-md border px-1.5 py-0.5 text-xs no-underline ${r.labDipStatus === 'Validated' ? 'border-teal-700 text-teal-800' : r.labDipStatus === 'Not Validated' ? 'border-red-300 text-red-700' : 'border-zinc-300 text-zinc-600'}`}>{r.labDipStatus}</span>
-                      ) : '—'}
-                    </td>
                     <td className={`${td} text-right`}>{fmtQty(r.qty)} {r.unit}</td>
                     <td className={`${td} text-right ${r.overQty > EPS ? 'font-semibold text-red-700' : ''}`}>{r.overQty > EPS ? `+${fmtQty(r.overQty)}` : '—'}</td>
                     <td className={`${td} text-right ${r.voided ? '' : r.totalReceived > r.poQty + EPS ? 'font-semibold text-red-700' : ''}`}>
@@ -411,7 +378,7 @@ function Receiving({ user }) {
                         <span className="text-zinc-400">—</span>
                       ) : (
                         <div className="flex gap-1.5">
-                          <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), awb: r.awb || '', labDipStatus: r.labDipStatus || '', label: `${r.poNo} · ${r.materialName}` })} className={btnSmall} aria-label={`Edit entry ${r.materialName}`}>
+                          <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), label: `${r.poNo} · ${r.materialName}` })} className={btnSmall} aria-label={`Edit entry ${r.materialName}`}>
                             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                           <button type="button" onClick={() => voidEntry(r)} className={btnSmallDanger} aria-label={`Void entry ${r.materialName}`}>
@@ -454,19 +421,6 @@ function Receiving({ user }) {
                 <div>
                   <label className={labelCls}>Received quantity</label>
                   <input type="number" min={0} step="any" value={editing.qty} onChange={(e) => setEditing((s) => ({ ...s, qty: e.target.value }))} className={`${inputCls} text-right tabular-nums`} />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={labelCls}>AWB</label>
-                  <input value={editing.awb} onChange={(e) => setEditing((s) => ({ ...s, awb: e.target.value }))} className={inputCls} />
-                </div>
-                <div>
-                  <label className={labelCls}>Lab Dip Status</label>
-                  <select value={editing.labDipStatus} onChange={(e) => setEditing((s) => ({ ...s, labDipStatus: e.target.value }))} className={inputCls}>
-                    <option value="">Select status</option>
-                    {LAB_DIP_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                  </select>
                 </div>
               </div>
             </div>

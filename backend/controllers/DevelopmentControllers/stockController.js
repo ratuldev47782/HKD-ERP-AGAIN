@@ -442,6 +442,37 @@ async function listStockMaterials(req, res, next) {
 }
 
 /**
+ * GET /stock/by-article — stock grouped by article code.
+ * allocatedQty = received material of open seasons (kept for that season).
+ * freeQty      = material of completed seasons still free to use in any season.
+ */
+async function listStockByArticle(req, res, next) {
+  try {
+    await syncStockFromReceipts();
+    const docs = await DevelopmentMaterialStock.find({ styleNo: { $exists: true, $ne: '' }, articleCode: { $exists: true, $ne: '' } })
+      .select('-ledger')
+      .lean();
+    const completed = await completedSet(docs);
+    const map = new Map();
+    for (const d of docs) {
+      const code = norm(d.articleCode);
+      if (!code) continue;
+      if (!map.has(code)) map.set(code, { articleCode: d.articleCode, allocatedQty: 0, freeQty: 0 });
+      const row = map.get(code);
+      if (completed.has(styleKeyOf(d))) {
+        row.freeQty = round3(row.freeQty + Math.max(leftOf(d), 0));
+      } else {
+        row.allocatedQty = round3(row.allocatedQty + (d.receivedQty || 0));
+      }
+    }
+    const rows = [...map.values()].sort((a, b) => a.articleCode.localeCompare(b.articleCode));
+    res.json({ rows });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * POST /stock/complete-season  body: { styleNo, modelCode, season }
  * Completes the season of one style + model: all its material becomes free to use in any season.
  * Repeating this is harmless.
@@ -491,5 +522,6 @@ module.exports = {
   // routes
   listStockRecords,
   listStockMaterials,
+  listStockByArticle,
   completeSeason,
 };

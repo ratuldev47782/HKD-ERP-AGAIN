@@ -76,6 +76,7 @@ router.delete('/po/:id', authMiddleware, poController.deletePo);
 const stockController = require('../controllers/DevelopmentControllers/stockController');
 router.get('/stock/records', authMiddleware, stockController.listStockRecords);
 router.get('/stock/materials', authMiddleware, stockController.listStockMaterials);
+router.get('/stock/by-article', authMiddleware, stockController.listStockByArticle);
 router.post('/stock/complete-season', authMiddleware, stockController.completeSeason);
 
 // ---- Development: Material Receiving Store (receipts against Development POs) ----

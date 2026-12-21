@@ -30,6 +30,9 @@ function StockManagement({ user }) {
   const [filters, setFilters] = useState({ styleNo: '', modelCode: '', season: '' });
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState('seasons'); // 'seasons' | 'articles'
+  const [articleRows, setArticleRows] = useState([]);
+  const [articleLoading, setArticleLoading] = useState(false);
 
   // materials of the selected style record
   const [selected, setSelected] = useState(null); // { styleNo, modelCode, season }
@@ -70,6 +73,23 @@ function StockManagement({ user }) {
     loadRecords({ styleNo: '', modelCode: '', season: '' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadArticles = useCallback(async () => {
+    setArticleLoading(true);
+    setMessage(null);
+    try {
+      const d = await call('/stock/by-article');
+      setArticleRows(d.rows || []);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setArticleLoading(false);
+    }
+  }, [call]);
+
+  useEffect(() => {
+    if (tab === 'articles') loadArticles();
+  }, [tab, loadArticles]);
 
   const loadMaterials = useCallback(
     async (rec, { keepMessage = false } = {}) => {
@@ -152,7 +172,64 @@ function StockManagement({ user }) {
         </div>
       ) : null}
 
+      {/* ---------------- TABS ---------------- */}
+      <div role="tablist" aria-label="Stock views" className="mb-4 flex gap-1 border-b border-zinc-300">
+        {[
+          { key: 'seasons', label: 'Style, model and season' },
+          { key: 'articles', label: 'By article code' },
+        ].map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === t.key ? 'border-teal-800 text-teal-900' : 'border-transparent text-zinc-500 hover:text-zinc-800'} ${focus}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'articles' ? (
+        <section className="rounded-md border border-zinc-300 bg-white">
+          <div className="border-b border-zinc-200 px-4 py-3">
+            <h3 className="text-sm font-semibold">Material by article code</h3>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              Allocated for season is material of open seasons. Free stock is material of completed seasons that is free to use in any season.
+            </p>
+          </div>
+          <div className="overflow-auto">
+            <table className="w-full min-w-[700px] text-left text-[13px]">
+              <thead className={thead}>
+                <tr>
+                  <th className={th}>Article code</th>
+                  <th className={`${th} text-right`}>Allocated for season qty</th>
+                  <th className={`${th} text-right`}>Free stock qty</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                {articleLoading ? (
+                  <tr><td colSpan={3} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                ) : articleRows.length === 0 ? (
+                  <tr><td colSpan={3} className="px-4 py-12 text-center text-sm text-zinc-500">No stock with an article code yet.</td></tr>
+                ) : (
+                  articleRows.map((a) => (
+                    <tr key={a.articleCode} className="hover:bg-zinc-50">
+                      <td className={`${td} font-semibold`}>{a.articleCode}</td>
+                      <td className={`${td} text-right`}>{fmtQty(a.allocatedQty)}</td>
+                      <td className={`${td} text-right font-semibold ${a.freeQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>{fmtQty(a.freeQty)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
       {/* ---------------- SEARCH ---------------- */}
+      {tab === 'seasons' ? (
       <form onSubmit={search} noValidate className="mb-4 rounded-md border border-zinc-300 bg-white">
         <div className="grid gap-3 px-4 py-3 md:grid-cols-4">
           <div>
@@ -175,8 +252,10 @@ function StockManagement({ user }) {
           </div>
         </div>
       </form>
+      ) : null}
 
       {/* ---------------- STYLE RECORDS ---------------- */}
+      {tab === 'seasons' ? (
       <section className="mb-4 rounded-md border border-zinc-300 bg-white">
         <div className="border-b border-zinc-200 px-4 py-3">
           <h3 className="text-sm font-semibold">Style, model and season</h3>
@@ -231,8 +310,10 @@ function StockManagement({ user }) {
         </div>
       </section>
 
+      ) : null}
+
       {/* ---------------- MATERIALS OF SELECTED STYLE RECORD ---------------- */}
-      {selected ? (
+      {tab === 'seasons' && selected ? (
         <section className="rounded-md border border-zinc-300 bg-white">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200 px-4 py-3">
             <div>
