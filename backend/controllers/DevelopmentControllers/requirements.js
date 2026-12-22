@@ -130,6 +130,65 @@ async function ensureRowIds(doc) {
 }
 
 /**
+ * Older BOMs could have the same rowId in two different BOMs (for example ROW-001).
+ * PO lines and receipts point to a rowId, so a PO of one style record showed up on another
+ * style record (same style no + model code, different season).
+ * This gives every duplicated rowId a new, globally unique id. The row of the BOM that owns
+ * a PO line / receipt (same style no + model code + season) keeps the old id.
+ */
+async function fixDuplicateRowIds() {
+  const boms = await DevelopmentBom.find({ 'rows.0': { $exists: true } });
+  const byRowId = new Map(); // rowId -> [{ bom, row }]
+  for (const b of boms) {
+    for (const r of b.rows) {
+      const id = String(r.rowId || '');
+      if (!id) continue;
+      if (!byRowId.has(id)) byRowId.set(id, []);
+      byRowId.get(id).push({ bom: b, row: r });
+    }
+  }
+  const dupIds = [...byRowId.entries()].filter(([, list]) => list.length > 1).map(([id]) => id);
+  if (!dupIds.length) return 0;
+
+  const pos = await DevelopmentPurchaseOrder.find({
+    $or: [{ 'lines.rowId': { $in: dupIds } }, { 'receipts.rowId': { $in: dupIds } }],
+  })
+    .select('lines.rowId lines.styleNo lines.modelCode lines.season receipts.rowId receipts.styleNo receipts.modelCode receipts.season')
+    .lean();
+  const owners = new Map(); // rowId -> Set(style key of the PO lines / receipts)
+  for (const po of pos) {
+    for (const x of [...(po.lines || []), ...(po.receipts || [])]) {
+      if (!dupIds.includes(x.rowId)) continue;
+      if (!owners.has(x.rowId)) owners.set(x.rowId, new Set());
+      owners.get(x.rowId).add(keyOf(x.styleNo, x.modelCode, x.season));
+    }
+  }
+
+  const changed = new Set();
+  let fixed = 0;
+  for (const id of dupIds) {
+    const keep = owners.get(id) || new Set();
+    let kept = false;
+    for (const { bom, row } of byRowId.get(id)) {
+      const isOwner = keep.has(keyOf(bom.styleNo, bom.modelCode, bom.season));
+      if (isOwner && !kept) {
+        kept = true;
+        continue;
+      }
+      if (!keep.size && !kept) {
+        kept = true;
+        continue;
+      }
+      row.rowId = crypto.randomUUID();
+      changed.add(String(bom._id));
+      fixed += 1;
+    }
+  }
+  for (const b of boms) if (changed.has(String(b._id))) await b.save();
+  return fixed;
+}
+
+/**
  * Adds orderQty (sample qty), and requiredQty / stockQty / needQty / orderedQty / remainingQty / pos
  * to each row of a plain BOM object.
  */
@@ -166,4 +225,5 @@ module.exports = {
   usageOf,
   ensureRowIds,
   withCalcs,
+  fixDuplicateRowIds,
 };

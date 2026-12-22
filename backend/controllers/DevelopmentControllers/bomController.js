@@ -88,14 +88,23 @@ async function saveBom(req, res, next) {
       if (!doc.bomNo) doc.bomNo = bomNoOf(key.styleNo, key.modelCode, key.season);
     }
 
-    // Keep a row's id only if it really belongs to this BOM; everything else gets a new id.
+    // Keep a row's id only if it really belongs to this BOM (and no other BOM uses it);
+    // everything else gets a new id.
     const oldRows = doc.rows.map((r) => r.toObject());
     const knownIds = new Set(oldRows.map((r) => r.rowId).filter(Boolean));
+    const candidateIds = req.body.rows.map((r) => r.rowId).filter((id) => knownIds.has(id));
+    const usedElsewhere = new Set();
+    if (candidateIds.length) {
+      const others = await DevelopmentBom.find({ _id: { $ne: doc._id }, 'rows.rowId': { $in: candidateIds } })
+        .select('rows.rowId')
+        .lean();
+      others.forEach((b) => b.rows.forEach((r) => usedElsewhere.add(r.rowId)));
+    }
     const seen = new Set();
     const rows = req.body.rows.map((r) => {
       const clean = Object.fromEntries(FIELDS.map((k) => [k, r[k]]));
       clean.gmtsModel = key.modelCode; // "Model" is always the registered style's model code
-      const keep = r.rowId && knownIds.has(r.rowId) && !seen.has(r.rowId);
+      const keep = r.rowId && knownIds.has(r.rowId) && !seen.has(r.rowId) && !usedElsewhere.has(r.rowId);
       clean.rowId = keep ? r.rowId : crypto.randomUUID();
       const prev = keep && oldRows.find((o) => o.rowId === r.rowId);
       if (prev) Object.assign(clean, { track: prev.track, stockQty: prev.stockQty }); // keep tracking notes on BOM save

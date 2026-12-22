@@ -180,6 +180,16 @@ async function start() {
     console.error('[migrate] shipment to receiving failed:', e.message);
   }
 
+  // Older BOMs could share the same rowId (for example ROW-001), which made a PO of one
+  // style record appear on the BOM of another season of the same style. Make them unique.
+  try {
+    const { fixDuplicateRowIds } = require('./controllers/DevelopmentControllers/requirements');
+    const fixed = await fixDuplicateRowIds();
+    if (fixed) console.log(`[migrate] ${fixed} BOM row(s) got a new unique rowId`);
+  } catch (e) {
+    console.error('[migrate] duplicate rowId fix failed:', e.message);
+  }
+
   // Stock is now per style + model + season + article code (received material).
   // Remove the old articleCode + season unique index and sync received quantities once at start.
   try {
