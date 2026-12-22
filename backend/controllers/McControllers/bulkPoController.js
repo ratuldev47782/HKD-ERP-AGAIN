@@ -27,7 +27,7 @@
 
 const { SalesStyle, DevelopmentPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
-const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow } = require('../DevelopmentControllers/requirements');
+const { EPS, round3, keyOf, bomNoOf, calcRequiredExact, calcNeed, styleTotals, orderedByRow } = require('../DevelopmentControllers/requirements');
 
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const toClient = ({ _id, ...rest }) => ({ id: String(_id), ...rest });
@@ -37,7 +37,7 @@ const toClient = ({ _id, ...rest }) => ({ id: String(_id), ...rest });
  * (only rows of `supplier` when one is given) and Required / Stock / Need / Ordered / Remaining.
  */
 function rowOut(s, b, r, ordered) {
-  const requiredQty = calcRequired(r, b.qty);
+  const requiredQty = calcRequiredExact(r, b.qty);
   const stockQty = round3(s.bulkStock?.get(r.rowId) || 0);
   const needQty = calcNeed(requiredQty, stockQty);
   const orderedQty = ordered.get(r.rowId) || 0;

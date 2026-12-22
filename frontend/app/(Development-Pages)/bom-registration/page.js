@@ -319,8 +319,8 @@ function BomRegistration({ user }) {
   // so the quantity used for Required Qty is that record's own sample qty.
   const groupQty = selected ? Number(selected.orderQty) || 0 : 0;
 
-  // Required Qty = Consumption x sample qty x (1 + Wastage % / 100). Updates while typing.
-  const requiredOf = (row) => round3((Number(row.consumption) || 0) * groupQty * (1 + (Number(row.wastage) || 0) / 100));
+  // Required Qty = Consumption x sample qty x (1 + Wastage % / 100), rounded UP to a whole number. Updates while typing.
+  const requiredOf = (row) => Math.ceil(round3((Number(row.consumption) || 0) * groupQty * (1 + (Number(row.wastage) || 0) / 100)));
 
   // Value of a read-only auto column, taken from the selected style.
   const autoValue = (key) => (key === 'styleNo' ? selected?.styleNo : selected?.modelCode) || '';

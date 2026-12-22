@@ -3,7 +3,8 @@
  *
  * Shared calculations for the BOM, Purchase Order and Order Tracking screens.
  *
- *   Required Qty    = Consumption x Sample qty x (1 + Wastage% / 100)
+ *   Required Qty    = Consumption x Sample qty x (1 + Wastage% / 100), rounded UP to a whole number
+ *                     (10.0 -> 10, 10.2 -> 11)
  *   Stock Qty       = stock already in the store for this material (BOM row `stockQty`,
  *                     edited ONLY on the Material Purchase Orders page)
  *   Need to Order   = max(Required Qty - Stock Qty, 0)
@@ -28,8 +29,12 @@ const keyOf = (styleNo, modelCode, season) => `${norm(styleNo)}|${norm(modelCode
 const bomNoOf = (styleNo, modelCode, season) =>
   `BOM-${norm(styleNo)}-${norm(modelCode)}-${norm(season).replace(/\s+/g, '-')}`;
 
-const calcRequired = (row, orderQty) =>
+/** Required before rounding (3 decimals). Bulk (MC) pages still use this value. */
+const calcRequiredExact = (row, orderQty) =>
   round3((Number(row.consumption) || 0) * (Number(orderQty) || 0) * (1 + (Number(row.wastage) || 0) / 100));
+
+/** Required Qty = Consumption x Sample qty x (1 + Wastage% / 100), rounded UP to a whole number. */
+const calcRequired = (row, orderQty) => Math.ceil(calcRequiredExact(row, orderQty));
 
 /** Need to Order = Required - Stock, never below 0. */
 const calcNeed = (requiredQty, stockQty) => round3(Math.max((Number(requiredQty) || 0) - (Number(stockQty) || 0), 0));
@@ -152,6 +157,7 @@ module.exports = {
   bomNoOf,
   fmtList,
   calcRequired,
+  calcRequiredExact,
   calcNeed,
   styleTotals,
   orderedByRow,
