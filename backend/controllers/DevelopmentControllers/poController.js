@@ -376,7 +376,7 @@ function assertNoShipmentsOrReceipts(po, action) {
     throw new HttpError(409, `${po.poNo} has ${po.shipments.length} shipment${po.shipments.length === 1 ? '' : 's'}. Delete the shipments on Development Order Tracking first, then ${action} the PO.`);
   }
   const n = validReceipts(po).length;
-  if (n) throw new HttpError(409, `${po.poNo} has ${n} receiving entr${n === 1 ? 'y' : 'ies'}. Void them on Material Receiving Store first, then ${action} the PO.`);
+  if (n) throw new HttpError(409, `${po.poNo} has ${n} receiving entr${n === 1 ? 'y' : 'ies'}. A PO with receiving entries cannot be ${action}ed.`);
 }
 
 const plainSources = (line) => (line.stockSources || []).map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.qty }));

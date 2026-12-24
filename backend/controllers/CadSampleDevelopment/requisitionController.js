@@ -31,7 +31,8 @@ const {
 } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3, norm } = require('../DevelopmentControllers/requirements');
-const { leftOf } = require('../DevelopmentControllers/stockController');
+const stock = require('../DevelopmentControllers/stockController');
+const { leftOf } = stock;
 
 const T = (v) => String(v || '').trim();
 const U = (v) => norm(v);
@@ -100,12 +101,16 @@ async function materialsOf({ buyer, season, styleNo, modelCode }) {
   const docs = await DevelopmentMaterialStock.find(key).select('-ledger').lean();
   const docOf = (a) => docs.find((d) => norm(d.articleCode) === norm(a)) || null;
 
+  const articles = [...new Set(bom.rows.map((r) => norm(r.articleCode)).filter(Boolean))];
+  const pools = await stock.poolsFor(articles.map((a) => ({ styleNo, modelCode, season, articleCode: a })));
+
   const seen = new Set();
   const materials = [];
   for (const r of bom.rows) {
     const code = norm(r.articleCode);
     if (!code || seen.has(code)) continue;
     seen.add(code);
+    const pool = pools.get(stock.poolKeyOf({ styleNo, modelCode, season, articleCode: code }));
     materials.push({
       articleCode: T(r.articleCode),
       category: r.category || '',
@@ -114,7 +119,7 @@ async function materialsOf({ buyer, season, styleNo, modelCode }) {
       unit: r.unit || '',
       consumption: Number(r.consumption) || 0,
       wastage: Number(r.wastage) || 0,
-      availableQty: round3(availableOf(docOf(code))),
+      availableQty: round3(pool ? pool.available : availableOf(docOf(code))),
     });
   }
   materials.sort((a, b) => a.category.localeCompare(b.category) || a.articleCode.localeCompare(b.articleCode));
@@ -229,25 +234,18 @@ async function getRequisition(req, res, next) {
     const doc = await MaterialRequisition.findById(req.params.id).lean();
     if (!doc) throw new HttpError(404, 'Requisition not found.');
 
-    const docs = await DevelopmentMaterialStock.find({
-      styleNo: U(doc.styleNo),
-      modelCode: U(doc.modelCode),
-      season: U(doc.season),
-    })
-      .select('-ledger')
-      .lean();
-    const docOf = (a) => docs.find((d) => norm(d.articleCode) === norm(a)) || null;
-
-    const items = (doc.items || []).map((it) => {
-      const stock = docOf(it.articleCode);
-      const currentAvailableQty = round3(availableOf(stock));
-      return {
-        ...it,
-        currentAvailableQty,
-        stockFound: Boolean(stock),
-        sufficient: availableOf(stock) + EPS >= round3(it.requestedQty),
-      };
-    });
+    const items = await Promise.all(
+      (doc.items || []).map(async (it) => {
+        const pool = await stock.getPool({ styleNo: doc.styleNo, modelCode: doc.modelCode, season: doc.season, articleCode: it.articleCode });
+        const currentAvailableQty = round3(pool ? pool.available : 0);
+        return {
+          ...it,
+          currentAvailableQty,
+          stockFound: Boolean(pool && (pool.poolTotal || 0) > EPS),
+          sufficient: currentAvailableQty + EPS >= round3(it.requestedQty),
+        };
+      })
+    );
 
     res.json({ requisition: { ...toClient(doc), items } });
   } catch (error) {
@@ -391,17 +389,8 @@ async function deductInTransaction(reqDoc, by, session) {
     const qty = round3(item.requestedQty);
     if (qty <= EPS) continue;
 
-    const stock = await exactStock(
-      { styleNo: reqDoc.styleNo, modelCode: reqDoc.modelCode, season: reqDoc.season, articleCode: item.articleCode },
-      session
-    );
-    if (!stock) {
-      throw new HttpError(
-        409,
-        `Not enough stock for article ${item.articleCode}: no stock record for ${reqDoc.styleNo} / ${reqDoc.modelCode} / ${reqDoc.season}. Nothing was deducted.`
-      );
-    }
-    const availableBefore = availableOf(stock);
+    const key = { styleNo: reqDoc.styleNo, modelCode: reqDoc.modelCode, season: reqDoc.season, articleCode: item.articleCode };
+    const availableBefore = await stock.poolAvailable(key);
     if (availableBefore + EPS < qty) {
       throw new HttpError(
         409,
@@ -409,23 +398,15 @@ async function deductInTransaction(reqDoc, by, session) {
       );
     }
 
-    const updated = await DevelopmentMaterialStock.findOneAndUpdate(
-      { _id: stock._id, $expr: { $gte: [AVAIL_EXPR, round3(qty - EPS)] } },
-      {
-        $inc: { requisitionUsedQty: qty },
-        $push: { ledger: deductionEntry(reqDoc, item, qty, by, now, `CAD requisition ${reqDoc.requisitionNo} approved`) },
-      },
-      { new: true, session }
-    ).lean();
-    if (!updated) {
-      throw new HttpError(
-        409,
-        `Stock of article ${item.articleCode} changed during approval. Nothing was deducted — reload and try again.`
-      );
-    }
+    const result = await stock.deductRequisitionPool(
+      key,
+      qty,
+      { by, note: `CAD requisition ${reqDoc.requisitionNo} approved` },
+      { session }
+    );
 
     deductions.push({
-      stockId: String(stock._id),
+      stockId: result.sources[0]?.stockId || '',
       articleCode: item.articleCode,
       styleNo: reqDoc.styleNo,
       modelCode: reqDoc.modelCode,
@@ -433,7 +414,7 @@ async function deductInTransaction(reqDoc, by, session) {
       unit: item.unit,
       qty,
       availableBefore: round3(availableBefore),
-      remainingAfter: round3(availableOf(updated)),
+      remainingAfter: round3(Math.max(availableBefore - qty, 0)),
     });
   }
 
@@ -503,27 +484,26 @@ async function approveCompensating(id, by) {
         season: U(claimed.season),
         articleCode: U(item.articleCode),
       };
-      const before = await DevelopmentMaterialStock.findOne(key).select('-ledger').lean();
-      const updated = await DevelopmentMaterialStock.findOneAndUpdate(
-        { ...key, $expr: { $gte: [AVAIL_EXPR, round3(qty - EPS)] } },
-        {
-          $inc: { requisitionUsedQty: qty },
-          $push: { ledger: deductionEntry(claimed, item, qty, by, now, `CAD requisition ${claimed.requisitionNo} approved`) },
-        },
-        { new: true }
-      ).lean();
-      if (!updated) {
+      const availableBefore = await stock.poolAvailable(key);
+      if (availableBefore + EPS < qty) {
         throw new HttpError(
           409,
-          `Not enough stock for article ${item.articleCode}: available ${availableOf(before)}, requested ${qty}. Nothing was deducted.`
+          `Not enough stock for article ${item.articleCode}: available ${availableBefore}, requested ${qty}. Nothing was deducted.`
         );
       }
+      const result = await stock.deductRequisitionPool(
+        key,
+        qty,
+        { by, note: `CAD requisition ${claimed.requisitionNo} approved` },
+        { session: null }
+      );
       done.push({
-        stockId: String(updated._id),
+        stockId: result.sources[0]?.stockId || '',
+        sources: result.sources,
         item,
         qty,
-        availableBefore: round3(availableOf(before)),
-        remainingAfter: round3(availableOf(updated)),
+        availableBefore: round3(availableBefore),
+        remainingAfter: round3(Math.max(availableBefore - qty, 0)),
       });
     }
 
@@ -560,15 +540,18 @@ async function approveCompensating(id, by) {
   } catch (error) {
     // Undo every deduction already done, then put the requisition back to Pending.
     for (const d of [...done].reverse()) {
-      await DevelopmentMaterialStock.updateOne(
-        { _id: d.stockId },
-        {
-          $inc: { requisitionUsedQty: -d.qty },
-          $push: {
-            ledger: deductionEntry(claimed, d.item, -d.qty, by, new Date(), `Rollback: ${claimed.requisitionNo} approval failed`),
-          },
-        }
-      ).catch(() => {});
+      const sources = d.sources || [{ stockId: d.stockId, qty: d.qty }];
+      for (const s of sources) {
+        await DevelopmentMaterialStock.updateOne(
+          { _id: s.stockId },
+          {
+            $inc: { requisitionUsedQty: -s.qty },
+            $push: {
+              ledger: deductionEntry(claimed, d.item, -s.qty, by, new Date(), `Rollback: ${claimed.requisitionNo} approval failed`),
+            },
+          }
+        ).catch(() => {});
+      }
     }
     await MaterialRequisition.updateOne(
       { _id: id },

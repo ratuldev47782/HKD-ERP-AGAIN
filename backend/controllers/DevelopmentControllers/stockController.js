@@ -175,7 +175,7 @@ async function syncStockFromReceipts() {
 /* ---------- pool calculation ---------- */
 
 /** Set of "STYLE|MODEL|SEASON" whose season is completed. */
-async function completedSet(keys) {
+async function completedSet(keys, { session = null } = {}) {
   const unique = new Map();
   for (const k of keys) {
     if (!norm(k.styleNo) || !norm(k.season)) continue;
@@ -186,14 +186,15 @@ async function completedSet(keys) {
     });
   }
   if (!unique.size) return new Set();
-  const boms = await DevelopmentBom.find({
+  const q = DevelopmentBom.find({
     $or: [...unique.values()],
     seasonCompletedAt: { $ne: null },
   })
-    .select('styleNo modelCode season')
-    .lean();
+    .select('styleNo modelCode season');
+  if (session) q.session(session);
+  const boms = await q.lean();
   return new Set(boms.map((b) => styleKeyOf(b)));
-}
+}
 
 function buildPool(k, docs, completed, poTotals) {
   const key = {
@@ -386,6 +387,100 @@ async function unreserve(sources, ctx, note) {
       throw new HttpError(500, 'Stock ledger mismatch while returning stock. Nothing was lost; contact the administrator.');
     }
   }
+}
+
+/** Free stock available for a pool key (same logic as Material POs). */
+async function poolAvailable(key) {
+  const pool = await getPool(key);
+  return pool ? round3(pool.available) : 0;
+}
+
+/**
+ * Deduct `want` from the released stock pool of one article code (own open surplus first,
+ * then completed seasons in season order), incrementing requisitionUsedQty.
+ * Throws when less than `want` is available; rolls back its own deduction before throwing.
+ */
+async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
+  const k = {
+    styleNo: norm(key.styleNo),
+    modelCode: norm(key.modelCode),
+    season: norm(key.season),
+    articleCode: norm(key.articleCode),
+  };
+  const wantQty = round3(want);
+  if (!(wantQty > EPS)) return { qty: 0, sources: [] };
+
+  const completed = await completedSet([k]);
+  const ownCompleted = completed.has(styleKeyOf(k));
+  const poTotals = await activePoTotals();
+  const committed = ownCompleted ? 0 : committedReceivedOf(poTotals, poolKeyOf(k));
+
+  const q = DevelopmentMaterialStock.find({ articleCode: k.articleCode, styleNo: { $exists: true, $ne: '' } }).select('-ledger');
+  if (session) q.session(session);
+  const docs = await q.lean();
+
+  const ownDoc = docs.find((d) => styleKeyOf(d) === styleKeyOf(k)) || null;
+  const candidates = [];
+  if (ownDoc) {
+    const cap = ownCompleted
+      ? Math.max(leftOf(ownDoc), 0)
+      : Math.max(leftOf(ownDoc) - committed, 0);
+    if (cap > EPS) candidates.push({ doc: ownDoc, capacity: round3(cap), committed });
+  }
+  const released = docs
+    .filter((d) => completed.has(styleKeyOf(d)) && styleKeyOf(d) !== styleKeyOf(k))
+    .sort((a, b) => (seasonRank(a.season) ?? 0) - (seasonRank(b.season) ?? 0) || styleKeyOf(a).localeCompare(styleKeyOf(b)))
+    .map((d) => ({ doc: d, capacity: round3(Math.max(leftOf(d), 0)), committed: 0 }))
+    .filter((c) => c.capacity > EPS);
+  candidates.push(...released);
+
+  let left = wantQty;
+  const sources = [];
+  for (const c of candidates) {
+    while (left > EPS && c.capacity > EPS) {
+      const take = round3(Math.min(left, c.capacity));
+      const maxAllowed = round3(
+        (c.doc.receivedQty || 0) -
+          (c.doc.reservedQty || 0) -
+          (c.doc.releasedUsedQty || 0) -
+          (c.doc.requisitionUsedQty || 0) -
+          c.committed
+      );
+      const guard = { _id: c.doc._id, requisitionUsedQty: { $lte: round3(maxAllowed - take + EPS) } };
+      const update = {
+        $inc: { requisitionUsedQty: take },
+        $push: { ledger: ledgerEntry('Requisition', '', take, { ...ctx, season: k.season, note: ctx?.note || '' }) },
+      };
+      const opts = { new: true };
+      if (session) opts.session = session;
+      const updated = await DevelopmentMaterialStock.findOneAndUpdate(guard, update, opts).lean();
+      if (!updated) break;
+      left = round3(left - take);
+      c.capacity = round3(c.capacity - take);
+      c.doc.requisitionUsedQty = (c.doc.requisitionUsedQty || 0) + take;
+      const same = sources.find((s) => s.stockId === String(c.doc._id));
+      if (same) same.qty = round3(same.qty + take);
+      else sources.push({ stockId: String(c.doc._id), qty: take });
+    }
+    if (left <= EPS) break;
+  }
+
+  const got = round3(wantQty - left);
+  if (got + EPS < wantQty) {
+    for (const s of sources) {
+      const uOpts = session ? { session } : {};
+      await DevelopmentMaterialStock.updateOne(
+        { _id: s.stockId },
+        {
+          $inc: { requisitionUsedQty: -s.qty },
+          $push: { ledger: ledgerEntry('Requisition', '', -s.qty, { ...ctx, season: k.season, note: 'Rollback: not enough stock' }) },
+        },
+        uOpts
+      ).catch(() => {});
+    }
+    throw new HttpError(409, `Not enough stock for article ${k.articleCode}: only ${got} of ${wantQty} available. Nothing was deducted.`);
+  }
+  return { qty: got, sources };
 }
 
 /* ---------- HTTP: search style record, see its materials, complete season ---------- */
@@ -736,16 +831,18 @@ async function completeSeason(req, res, next) {
 }
 
 module.exports = {
-  // used by poController / receivingController / requisitionController
+    // used by poController / receivingController / requisitionController
   leftOf,
   seasonRank,
   poolKeyOf,
   syncStockFromReceipts,
   getPool,
   poolsFor,
+  poolAvailable,
+  deductRequisitionPool,
   summary,
   reserve,
-  unreserve,
+  unreserve,
   // routes
   listStockRecords,
   listStockMaterials,

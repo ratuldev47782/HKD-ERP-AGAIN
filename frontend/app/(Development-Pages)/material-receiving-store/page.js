@@ -3,7 +3,7 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, Pencil, Save, Search, Trash2, X } from 'lucide-react';
+import { Loader2, Pencil, Save, Search, X } from 'lucide-react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
 /* ---------- theme constants (Flat Teal & Zinc) ---------- */
@@ -172,18 +172,6 @@ function Receiving({ user }) {
     }
   };
 
-  const voidEntry = async (r) => {
-    if (!window.confirm(`Void this receiving entry?\n\n${r.poNo} · ${r.materialName} · ${fmtQty(r.qty)} ${r.unit} · invoice ${r.supplierInvoiceNo}\n\nIt stays in the history but is no longer counted as received.`)) return;
-    const reason = window.prompt('Reason (optional):', '') ?? '';
-    setMessage(null);
-    try {
-      await send(`/receiving/${r.poId}/${r.receiptId}`, 'DELETE', { reason });
-      setMessage({ type: 'ok', text: 'Entry voided. It is excluded from the received total.' });
-      await reload();
-    } catch (err) {
-      setMessage({ type: 'error', text: err.message });
-    }
-  };
 
   const shown = useMemo(() => {
     const t = histQuery.trim().toLowerCase();
@@ -255,6 +243,9 @@ function Receiving({ user }) {
               <p className="text-xs text-zinc-600">
                 <span className="font-semibold text-zinc-900">{po.poNo}</span> · Buyer {po.customer} · Supplier {po.supplier}. You may receive more than the PO qty; the extra shows in red.
               </p>
+              {po.lines.some((l) => Number(recv[l.rowId]) > 0 && round3((po.received[l.rowId] || 0) + Number(recv[l.rowId])) > l.qty + EPS) ? (
+                <p className="mt-1 text-xs font-semibold text-red-700">Warning: one or more lines receive more than the PO quantity. The over-delivered part is shown in red.</p>
+              ) : null}
               <div className="overflow-auto rounded-md border border-zinc-300">
                 <table className={`${tableCls} min-w-[900px]`}>
                   <thead className={thead}>
@@ -352,15 +343,14 @@ function Receiving({ user }) {
                       <td className={`${td} text-right font-semibold ${!r.voided && r.totalReceived > r.poQty + EPS ? 'text-red-700' : ''}`}>
                         {r.voided ? '—' : receivable(r.poQty, r.totalReceived)}
                       </td>
-                      <td className={td}>{r.voided ? 'Voided' : 'Valid'}</td>
+                      <td className={td}>
+                        {r.voided ? <span className="rounded-md border border-red-300 bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700">Voided</span> : <span className="rounded-md border border-teal-300 bg-teal-50 px-1.5 py-0.5 text-xs font-semibold text-teal-800">Valid</span>}
+                      </td>
                       <td className={td}>
                         {r.voided ? '—' : (
                           <div className="flex justify-center gap-1">
                             <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), label: `${r.poNo} · ${r.materialName}` })} className={`${btnIcon} border-zinc-300 text-zinc-700`} aria-label={`Edit entry ${r.materialName}`}>
                               <Pencil className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                            <button type="button" onClick={() => voidEntry(r)} className={`${btnIcon} border-red-300 text-red-700`} aria-label={`Void entry ${r.materialName}`}>
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
                             </button>
                           </div>
                         )}

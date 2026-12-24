@@ -280,26 +280,9 @@ async function updateReceipt(req, res, next) {
   }
 }
 
-/** DELETE /receiving/:poId/:receiptId   body: { reason? }  -> voids the entry, nothing is removed. */
+/** DELETE /receiving/:poId/:receiptId — voiding receipts is disabled. */
 async function voidReceipt(req, res, next) {
-  try {
-    const po = await findDevPo(req.params.poId);
-    const r = po.receipts.find((x) => x.receiptId === req.params.receiptId);
-    if (!r) throw new HttpError(404, 'Receiving entry not found.');
-    if (r.voided) throw new HttpError(409, 'This entry is already voided.');
-
-    const by = whoIs(req.currentUser);
-    r.voided = true;
-    r.voidedAt = new Date();
-    r.voidedBy = by;
-    r.voidReason = String(req.body?.reason || '').trim().slice(0, 200);
-    r.history.push({ at: r.voidedAt, by: by.username, action: 'Voided', qty: r.qty, supplierInvoiceNo: r.supplierInvoiceNo, inDate: r.inDate });
-    await po.save();
-    await stock.syncStockFromReceipts();
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
-}
+  return next(new HttpError(403, 'Voiding a received material receipt is not allowed.'));
+}
 
 module.exports = { listReceivablePos, listReceipts, createReceipts, updateReceipt, voidReceipt, receivedMap, EPS };
