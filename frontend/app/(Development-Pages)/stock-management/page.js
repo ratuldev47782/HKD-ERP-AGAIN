@@ -2,7 +2,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
@@ -259,12 +259,21 @@ function StockManagement({ user }) {
 
   const setF = (k) => (e) => setFilters((f) => ({ ...f, [k]: e.target.value }));
 
+  const articleDisplayRows = useMemo(() => {
+    const seen = new Set();
+    return articleRows.map((r) => {
+      const showAvailable = !seen.has(r.poolKey);
+      seen.add(r.poolKey);
+      return { ...r, showAvailable };
+    });
+  }, [articleRows]);
+
   return (
     <div className="text-zinc-900">
       <div className="mb-4">
         <h2 className="text-2xl font-semibold">Stock Management</h2>
         <p className="mt-0.5 text-sm text-zinc-500">
-          Stock is the material received for a style, model and season. Complete a season to make all its material free to use in any season.
+          Stock is the material received for a style, model and season. Received qty of an active PO stays inside that PO&rsquo;s receiving balance and is not counted as free available stock. Complete a season to make all its material free to use in any season.
         </p>
       </div>
 
@@ -299,29 +308,42 @@ function StockManagement({ user }) {
           <div className="border-b border-zinc-200 px-4 py-3">
             <h3 className="text-sm font-semibold">Material by article code</h3>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Allocated for season is material of open seasons. Free stock is material of completed seasons that is free to use in any season.
+              Available stock is actual usable stock not committed to active POs (stock of completed seasons + open-season surplus). PO qty, received qty and remaining to receive come from valid active POs and their non-voided receiving entries. Each PO keeps its own receiving balance.
             </p>
           </div>
           <div className="overflow-auto">
-            <table className="w-full min-w-[700px] text-left text-[13px]">
+            <table className="w-full min-w-[1050px] text-left text-[13px]">
               <thead className={thead}>
                 <tr>
                   <th className={th}>Article code</th>
-                  <th className={`${th} text-right`}>Allocated for season qty</th>
-                  <th className={`${th} text-right`}>Free stock qty</th>
+                  <th className={th}>Style / Model / Season</th>
+                  <th className={th}>PO no</th>
+                  <th className={`${th} text-right`}>Available stock</th>
+                  <th className={`${th} text-right`}>PO qty</th>
+                  <th className={`${th} text-right`}>Received qty</th>
+                  <th className={`${th} text-right`}>Remaining to receive</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
                 {articleLoading ? (
-                  <tr><td colSpan={3} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
                 ) : articleRows.length === 0 ? (
-                  <tr><td colSpan={3} className="px-4 py-12 text-center text-sm text-zinc-500">No stock with an article code yet.</td></tr>
+                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">No stock or purchase order with an article code yet.</td></tr>
                 ) : (
-                  articleRows.map((a) => (
-                    <tr key={a.articleCode} className="hover:bg-zinc-50">
+                  articleDisplayRows.map((a) => (
+                    <tr key={a.key} className="hover:bg-zinc-50">
                       <td className={`${td} font-semibold`}>{a.articleCode}</td>
-                      <td className={`${td} text-right`}>{fmtQty(a.allocatedQty)}</td>
-                      <td className={`${td} text-right font-semibold ${a.freeQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>{fmtQty(a.freeQty)}</td>
+                      <td className={`${td} text-zinc-600`}>{a.styleNo} / {a.modelCode} / {a.season}</td>
+                      <td className={`${td} font-semibold`}>{a.poNo || '—'}</td>
+                      <td className={`${td} text-right font-semibold ${a.showAvailable && a.availableStock > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>
+                        {a.showAvailable ? fmtQty(a.availableStock) : '—'}
+                      </td>
+                      <td className={`${td} text-right font-semibold`}>{fmtQty(a.poQty)}</td>
+                      <td className={`${td} text-right font-semibold`}>{fmtQty(a.receivedQty)}</td>
+                      <td className={`${td} text-right font-semibold ${a.remainingQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>
+                        {fmtQty(a.remainingQty)}
+                        {a.overQty > EPS ? <span className="ml-1 text-xs text-red-700">(+{fmtQty(a.overQty)} over)</span> : null}
+                      </td>
                     </tr>
                   ))
                 )}
@@ -656,27 +678,52 @@ function StockManagement({ user }) {
                   <th className={th}>Material</th>
                   <th className={th}>Article code</th>
                   <th className={th}>Unit</th>
-                  <th className={`${th} text-right`}>Received</th>
+                  <th className={`${th} text-right`}>Stock received</th>
                   <th className={`${th} text-right`}>Reserved by POs</th>
                   <th className={`${th} text-right`}>Available</th>
+                  <th className={`${th} text-right`}>PO qty</th>
+                  <th className={`${th} text-right`}>PO received</th>
+                  <th className={`${th} text-right`}>Remaining to receive</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
                 {detailLoading || !detail ? (
-                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
                 ) : detail.materials.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-zinc-500">This style record has no material rows.</td></tr>
+                  <tr><td colSpan={10} className="px-4 py-12 text-center text-sm text-zinc-500">This style record has no material rows.</td></tr>
                 ) : (
                   detail.materials.map((m) => (
-                    <tr key={m.rowId} className="hover:bg-zinc-50">
-                      <td className={`${td} text-zinc-600`}>{m.category}</td>
-                      <td className={`${td} font-medium`}>{m.materialName}</td>
-                      <td className={td}>{m.articleCode || '—'}</td>
-                      <td className={td}>{m.unit}</td>
-                      <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.receivedQty) : '—'}</td>
-                      <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.reservedQty) : '—'}</td>
-                      <td className={`${td} text-right font-semibold ${m.availableQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>{m.articleCode ? fmtQty(m.availableQty) : '—'}</td>
-                    </tr>
+                    <Fragment key={m.rowId}>
+                      <tr className="hover:bg-zinc-50">
+                        <td className={`${td} text-zinc-600`}>{m.category}</td>
+                        <td className={`${td} font-medium`}>{m.materialName}</td>
+                        <td className={td}>{m.articleCode || '—'}</td>
+                        <td className={td}>{m.unit}</td>
+                        <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.receivedQty) : '—'}</td>
+                        <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.reservedQty) : '—'}</td>
+                        <td className={`${td} text-right font-semibold ${m.availableQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>{m.articleCode ? fmtQty(m.availableQty) : '—'}</td>
+                        <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.poQty) : '—'}</td>
+                        <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.poReceivedQty) : '—'}</td>
+                        <td className={`${td} text-right font-semibold ${m.remainingToReceiveQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{m.articleCode ? fmtQty(m.remainingToReceiveQty) : '—'}</td>
+                      </tr>
+                      {(m.previousPos || []).map((p, i) => (
+                        <tr key={`${p.poId}|${p.poNo}|${i}`} className="bg-zinc-50/40 hover:bg-zinc-50">
+                          <td colSpan={4} className={`${td} pl-6 text-xs text-zinc-600`}>
+                            <span className="font-semibold text-zinc-700">{p.poNo}</span>
+                            <span className="ml-2">· {p.articleCode}</span>
+                          </td>
+                          <td className={`${td} text-right text-xs text-zinc-400`}>—</td>
+                          <td className={`${td} text-right text-xs text-zinc-400`}>—</td>
+                          <td className={`${td} text-right text-xs text-zinc-400`}>—</td>
+                          <td className={`${td} text-right text-xs`}>{fmtQty(p.qty)}</td>
+                          <td className={`${td} text-right text-xs`}>{fmtQty(p.receivedQty)}</td>
+                          <td className={`${td} text-right text-xs ${p.remainingQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>
+                            {fmtQty(p.remainingQty)}
+                            {p.overQty > EPS ? <span className="ml-1 text-red-700">(+{fmtQty(p.overQty)} over)</span> : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </Fragment>
                   ))
                 )}
               </tbody>
@@ -687,6 +734,9 @@ function StockManagement({ user }) {
                     <td className={`${td} text-right`}>{fmtQty(detail.totals.receivedQty)}</td>
                     <td className={`${td} text-right`}>{fmtQty(detail.totals.reservedQty)}</td>
                     <td className={`${td} text-right`}>{fmtQty(detail.totals.availableQty)}</td>
+                    <td className={`${td} text-right`}>{fmtQty(detail.totals.poQty)}</td>
+                    <td className={`${td} text-right`}>{fmtQty(detail.totals.poReceivedQty)}</td>
+                    <td className={`${td} text-right`}>{fmtQty(detail.totals.remainingToReceiveQty)}</td>
                   </tr>
                 </tfoot>
               ) : null}

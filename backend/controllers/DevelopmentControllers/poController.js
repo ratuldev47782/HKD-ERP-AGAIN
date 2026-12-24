@@ -6,13 +6,17 @@
  *
  * STOCK (see stockController.js): material received for a style + model + season (NOT by buyer).
  *   Material of a completed season is free to use in any season (matched by Article Code).
+ *   Received qty of an ACTIVE PO is part of that PO's ordered qty. It is never shown as
+ *   free available stock for a new PO (that would count the same quantity twice).
  *   Per BOM row:
- *     Required  = Consumption x sample qty x (1 + wastage%)
- *     Adjusted  = stock reserved by ACTIVE PO lines of this row        (PO line `stockQty`)
- *     Need      = max(Required - Adjusted, 0)
- *     Ordered   = PO qty of ACTIVE PO lines of this row                (PO line `qty`)
- *     Remaining = Need - Ordered
- *   A PO line covers  stockQty (taken from the pool)  +  qty (to buy).
+ *     Required        = Consumption x sample qty x (1 + wastage%)
+ *     Adjusted        = stock reserved by ACTIVE PO lines of this row        (PO line `stockQty`)
+ *     Need            = max(Required - Adjusted, 0)
+ *     Ordered         = PO qty of ACTIVE PO lines of this row                (PO line `qty`)
+ *     Received        = valid (not voided) receipts of those active PO lines
+ *     Remaining to receive = per PO max(PO qty - received qty, 0), summed
+ *     Remaining purchase requirement = Need - Ordered
+ *   A PO line covers  stockQty (taken from the free pool)  +  qty (to buy).
  *   Stock is reserved on the server, atomically, when the PO is created. It is returned
  *   when the PO is cancelled / deleted or when its line total is reduced.
  *
@@ -23,7 +27,7 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
-const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow, adjustedByRow } = require('./requirements');
+const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow, adjustedByRow, poLinesByRow } = require('./requirements');
 const stock = require('./stockController');
 
 const MIN_QTY = 0.001; // PO line qty has a minimum of 0.001 in the schema
@@ -47,10 +51,11 @@ async function loadGroups(customer, supplier, season = '') {
   const boms = found.filter((b) => totals.has(keyOf(b.styleNo, b.modelCode, b.season)));
 
   const rowIds = boms.flatMap((b) => b.rows.map((r) => r.rowId));
-  const [ordered, adjusted, pools] = await Promise.all([
+  const [ordered, adjusted, pools, poLines] = await Promise.all([
     orderedByRow(rowIds),
     adjustedByRow(rowIds),
     stock.poolsFor(boms.flatMap((b) => b.rows.map((r) => ({ articleCode: r.articleCode, styleNo: b.styleNo, modelCode: b.modelCode, season: b.season })))),
+    poLinesByRow(rowIds),
   ]);
 
   const groups = [];
@@ -62,6 +67,9 @@ async function loadGroups(customer, supplier, season = '') {
       const stockQty = adjusted.get(r.rowId) || 0;
       const needQty = calcNeed(requiredQty, stockQty);
       const orderedQty = ordered.get(r.rowId) || 0;
+      const previousPos = poLines.get(r.rowId) || [];
+      const receivedQty = round3(previousPos.reduce((n, p) => n + p.receivedQty, 0));
+      const remainingToReceiveQty = round3(previousPos.reduce((n, p) => n + p.remainingQty, 0));
       const pool = pools.get(stock.poolKeyOf({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season, articleCode: r.articleCode }));
       return {
         rowId: r.rowId,
@@ -83,6 +91,9 @@ async function loadGroups(customer, supplier, season = '') {
         stockQty, // already adjusted against active POs
         needQty,
         orderedQty,
+        receivedQty,
+        remainingToReceiveQty,
+        previousPos,
         remainingQty: round3(needQty - orderedQty),
         pool: pool ? stock.summary(pool) : null,
       };

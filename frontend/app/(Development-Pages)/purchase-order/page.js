@@ -795,11 +795,11 @@ function PurchaseOrders({ user }) {
                   </div>
                 </div>
 
-                {/* Stock: received material of this style record + material of completed seasons (any season), every buyer */}
+                {/* Free stock only: completed seasons + open-season surplus not committed to active POs */}
                 {pools.length > 0 ? (
                   <div className="rounded-md border border-zinc-200">
                     <p className="border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700">
-                      Stock available <span className="font-normal text-zinc-500">· received material of this style, model and season + material of completed seasons (any season), shared by all buyers</span>
+                      Actual available stock <span className="font-normal text-zinc-500">· free stock only: material of completed seasons + open-season surplus not committed to active POs. Received qty of an active PO is already inside that PO&rsquo;s ordered qty and is not counted again here.</span>
                     </p>
                     <div className="overflow-auto">
                       <table className="w-full min-w-[760px] text-left border-separate border-spacing-0 text-[11px]">
@@ -807,8 +807,8 @@ function PurchaseOrders({ user }) {
                           <tr>
                             <th className={th}>Article code</th>
                             <th className={th}>Season</th>
-                            <th className={`${th} text-right`}>Total stock</th>
-                            <th className={`${th} text-right`}>Previously adjusted</th>
+                            <th className={`${th} text-right`}>Total received stock</th>
+                            <th className={`${th} text-right`}>In active POs / used</th>
                             <th className={`${th} text-right`}>Available</th>
                             <th className={`${th} text-right`}>Adjusting in this PO</th>
                             <th className={`${th} text-right`}>Left after this PO</th>
@@ -833,7 +833,7 @@ function PurchaseOrders({ user }) {
                 ) : null}
 
                 <p className="text-[11px] text-zinc-500">
-                  Stock adjustment is taken from the shared stock and reserved for this PO when you save. <span className="font-medium text-zinc-700">New PO qty</span> is what is left to buy. Stock + new PO qty cannot be more than the remaining BOM requirement.
+                  Stock adjustment is taken only from actual free stock and reserved for this PO when you save. Received qty of active POs is shown as Previous PO received and is not treated as available stock. <span className="font-medium text-zinc-700">New PO qty</span> is the remaining purchase requirement after the stock adjustment. Stock + new PO qty cannot be more than the remaining BOM requirement.
                 </p>
 
                 <FieldPicker view={view} />
@@ -844,11 +844,15 @@ function PurchaseOrders({ user }) {
                         <th className={`${th} sticky left-0 z-20 bg-zinc-100`} style={{ width: 48, minWidth: 48 }}>Select</th>
                         <MatHead view={view} start={48} />
                         <th className={`${th} text-right`}>BOM required</th>
-                        <th className={`${th} text-right`}>Available stock</th>
+                        <th className={`${th} text-right`} title="Actual usable stock in store that is not committed to active POs">Actual available stock</th>
+                        <th className={th} title="PO no · ordered qty / received qty / remaining to receive">Previous POs (ordered / received / pending)</th>
+                        <th className={`${th} text-right`}>Previous PO qty</th>
+                        <th className={`${th} text-right`}>Previous PO received</th>
+                        <th className={`${th} text-right`}>Previous PO remaining</th>
                         <th className={`${th} text-right`}>Stock adjustment</th>
                         <th className={`${th} text-right`}>Already adjusted</th>
                         <th className={`${th} text-right`}>Already ordered</th>
-                        <th className={`${th} text-right`}>Remaining</th>
+                        <th className={`${th} text-right`}>Remaining purchase</th>
                         <th className={`${th} text-right`}>New PO qty</th>
                         <th className={`${th} text-right`}>Unit price ($)</th>
                         <th className={`${th} text-right`}>Value ($)</th>
@@ -857,7 +861,7 @@ function PurchaseOrders({ user }) {
                     <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
                       {lines.length === 0 ? (
                         <tr>
-                          <td colSpan={MAT_COLS.length + 10} className="px-4 py-8 text-center text-sm text-zinc-500">Select at least one style and model above.</td>
+                          <td colSpan={MAT_COLS.length + 14} className="px-4 py-8 text-center text-sm text-zinc-500">Select at least one style and model above.</td>
                         </tr>
                       ) : (
                         lines.map(({ g, it, row }, i) => {
@@ -868,16 +872,30 @@ function PurchaseOrders({ user }) {
                           const noArticle = !it.articleCode;
                           return (
                             <Fragment key={it.rowId}>
-                              {gapRow(formRows, i, view.list.length + 10)}
+                              {gapRow(formRows, i, view.list.length + 14)}
                               <tr className="hover:bg-zinc-50">
                                 <td className={`${td} sticky left-0 z-[1] bg-white`}>
                                   <input type="checkbox" checked={!off[it.rowId]} onChange={(e) => setOff((m) => ({ ...m, [it.rowId]: !e.target.checked }))} aria-label={`Select ${g.styleNo} ${it.materialName}`} className="accent-teal-800" />
                                 </td>
                                 <MatCells row={row} view={view} start={48} />
                                 <td className={`${td} text-right`} title={it.consumption ? undefined : 'Enter the consumption in the BOM first'}>{fmtQty(it.requiredQty)}</td>
-                                <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
+                                <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Free stock ${fmtQty(it.pool.available)} · total received stock ${fmtQty(it.pool.poolTotal)} · committed/used ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
                                   {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
                                 </td>
+                                <td className={`${td} text-left text-[10px] leading-tight`}>
+                                  {it.previousPos?.length ? (
+                                    it.previousPos.map((p) => (
+                                      <span key={`${p.poId}|${p.poNo}`} className="block whitespace-nowrap" title={`${p.poNo} · ordered ${fmtQty(p.qty)} · received ${fmtQty(p.receivedQty)} · pending ${fmtQty(p.remainingQty)}`}>
+                                        <span className="font-semibold">{p.poNo}</span> · {fmtQty(p.qty)} / {fmtQty(p.receivedQty)} / {fmtQty(p.remainingQty)}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
+                                <td className={`${td} text-right`}>{fmtQty(it.receivedQty)}</td>
+                                <td className={`${td} text-right font-semibold ${it.remainingToReceiveQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(it.remainingToReceiveQty)}</td>
                                 <td className={`${td}`}>
                                   <input
                                     type="text"
@@ -1114,6 +1132,7 @@ function PurchaseOrders({ user }) {
                                     <th className={`${th} text-right`}>PO qty</th>
                                     <th className={`${th} text-right`}>Line total</th>
                                     <th className={`${th} text-right`}>Received</th>
+                                    <th className={`${th} text-right`}>Remaining to receive</th>
                                     <th className={`${th} text-right`}>Unit price ($)</th>
                                     <th className={`${th} text-right`}>Value ($)</th>
                                   </tr>
@@ -1127,9 +1146,10 @@ function PurchaseOrders({ user }) {
                                     const changed = val !== String(lineTotal);
                                     const got = receivedOf(po, l.rowId);
                                     const over = round3(Math.max(got - l.qty, 0));
+                                    const remToReceive = round3(Math.max(l.qty - got, 0));
                                     return (
                                       <Fragment key={l.rowId}>
-                                        {gapRow(rows, i, view.list.length + 7)}
+                                        {gapRow(rows, i, view.list.length + 8)}
                                         <tr data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
                                           <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
                                           <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
@@ -1161,6 +1181,7 @@ function PurchaseOrders({ user }) {
                                             {fmtQty(got)}
                                             {over > EPS ? <span className="block text-[11px]">+{fmtQty(over)} over</span> : null}
                                           </td>
+                                          <td className={`${td} text-right font-semibold ${remToReceive > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(remToReceive)}</td>
                                           <td className={`${td} text-right`}>{fmtMoney(l.unitPrice)}</td>
                                           <td className={`${td} text-right`}>{fmtMoney((Number(l.unitPrice) || 0) * (Number(l.qty) || 0))}</td>
                                         </tr>

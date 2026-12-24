@@ -201,7 +201,7 @@ function Receiving({ user }) {
       <div className="mb-4">
         <h2 className="text-2xl font-semibold">Material Receiving Store</h2>
         <p className="mt-0.5 text-sm text-zinc-500">
-          Receive material against a purchase order. Each entry stays linked to its PO, style, model, season and article code. Received material is the stock of that style, model and season; complete the season on Stock Management to make it free to use in any season.
+          Receive material against a purchase order. Each PO keeps its own receiving records, linked to its PO no, style, model, season and article code. Receiving against one PO never counts for another PO. Received material is held for that style, model and season; complete the season on Stock Management to make it free to use in any season.
         </p>
       </div>
 
@@ -259,7 +259,7 @@ function Receiving({ user }) {
                 <table className={`${tableCls} min-w-[900px]`}>
                   <thead className={thead}>
                     <tr>
-                      {['Style', 'Model', 'Season', 'Article code', 'Material', 'Unit', 'PO qty', 'Received qty', 'Receivable qty', 'Receive now'].map((h) => (
+                      {['Style', 'Model', 'Season', 'Article code', 'Material', 'Unit', 'PO qty', 'Total received qty', 'Remaining to receive', 'Receive now'].map((h) => (
                         <th key={h} className={th}>{h}</th>
                       ))}
                     </tr>
@@ -325,7 +325,7 @@ function Receiving({ user }) {
           <table className={`${tableCls} min-w-[1200px]`}>
             <thead className={thead}>
               <tr>
-                {['PO no', 'Buyer', 'Style', 'Model', 'Season', 'Article code', 'Material', 'Supplier invoice', 'In date', 'PO qty', 'Received qty', 'Receivable qty', 'Status', 'Actions'].map((h) => (
+                {['PO no', 'Buyer', 'Style', 'Model', 'Season', 'Article code', 'Material', 'Supplier invoice', 'In date', 'PO qty', 'Received qty', 'Remaining to receive', 'Status', 'Actions'].map((h) => (
                   <th key={h} className={th}>{h}</th>
                 ))}
               </tr>

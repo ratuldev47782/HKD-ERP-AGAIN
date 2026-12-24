@@ -55,17 +55,64 @@ async function styleTotals(filter = {}) {
   return map;
 }
 
-/** rowId -> total qty on active POs. */
+/** rowId -> total qty on active Development POs. */
 async function orderedByRow(rowIds) {
   const ids = rowIds.filter(Boolean);
   if (!ids.length) return new Map();
   const agg = await DevelopmentPurchaseOrder.aggregate([
-    { $match: { status: 'Active', 'lines.rowId': { $in: ids } } },
+    { $match: { status: 'Active', orderType: { $ne: 'Bulk' }, 'lines.rowId': { $in: ids } } },
     { $unwind: '$lines' },
     { $match: { 'lines.rowId': { $in: ids } } },
     { $group: { _id: '$lines.rowId', qty: { $sum: '$lines.qty' } } },
   ]);
   return new Map(agg.map((a) => [a._id, round3(a.qty)]));
+}
+
+/**
+ * rowId -> active Development PO lines of that BOM row, each with its own receiving balance:
+ * [{ poId, poNo, orderDate, supplier, qty, stockQty, receivedQty, remainingQty, overQty, unitPrice }]
+ * Receiving is always read from the receipts embedded in that exact PO and only valid
+ * (not voided) receipts are counted. Cancelled POs are skipped.
+ */
+async function poLinesByRow(rowIds) {
+  const ids = [...new Set((rowIds || []).filter(Boolean))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const pos = await DevelopmentPurchaseOrder.find({
+    orderType: { $ne: 'Bulk' },
+    status: 'Active',
+    'lines.rowId': { $in: ids },
+  })
+    .select('poNo supplier orderDate status lines receipts')
+    .sort({ createdAt: 1 })
+    .lean();
+  for (const po of pos) {
+    const received = new Map();
+    for (const r of po.receipts || []) {
+      if (r.voided || !(Number(r.qty) > 0)) continue;
+      received.set(r.rowId, round3((received.get(r.rowId) || 0) + (Number(r.qty) || 0)));
+    }
+    for (const l of po.lines || []) {
+      if (!ids.includes(l.rowId)) continue;
+      const qty = round3(l.qty);
+      const got = received.get(l.rowId) || 0;
+      if (!out.has(l.rowId)) out.set(l.rowId, []);
+      out.get(l.rowId).push({
+        poId: String(po._id),
+        poNo: po.poNo,
+        orderDate: po.orderDate || null,
+        supplier: po.supplier || '',
+        qty,
+        stockQty: round3(l.stockQty || 0),
+        receivedQty: got,
+        remainingQty: round3(Math.max(qty - got, 0)),
+        overQty: round3(Math.max(got - qty, 0)),
+        unitPrice: Number(l.unitPrice) || 0,
+      });
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => String(a.poNo).localeCompare(String(b.poNo)));
+  return out;
 }
 
 /** rowId -> stock qty reserved on active POs (PO line `stockQty`). */
@@ -81,22 +128,21 @@ async function adjustedByRow(rowIds) {
   return new Map(agg.map((a) => [a._id, round3(a.stockQty)]));
 }
 
-/** rowId -> [{ poNo, qty }] on active POs, sorted by PO no. Its sum equals orderedByRow. */
+/** rowId -> [{ poId, poNo, qty, receivedQty, remainingQty, ... }] on active Development POs. */
 async function poBreakdownByRow(rowIds) {
-  const ids = rowIds.filter(Boolean);
-  if (!ids.length) return new Map();
-  const agg = await DevelopmentPurchaseOrder.aggregate([
-    { $match: { status: 'Active', 'lines.rowId': { $in: ids } } },
-    { $unwind: '$lines' },
-    { $match: { 'lines.rowId': { $in: ids } } },
-    { $group: { _id: { rowId: '$lines.rowId', poNo: '$poNo' }, qty: { $sum: '$lines.qty' } } },
-    { $sort: { '_id.poNo': 1 } },
-  ]);
+  const lines = await poLinesByRow(rowIds);
   const map = new Map();
-  for (const a of agg) {
-    const list = map.get(a._id.rowId) || [];
-    list.push({ poNo: a._id.poNo, qty: round3(a.qty) });
-    map.set(a._id.rowId, list);
+  for (const [rowId, list] of lines) {
+    map.set(
+      rowId,
+      list.map((l) => ({
+        poId: l.poId,
+        poNo: l.poNo,
+        qty: l.qty,
+        receivedQty: l.receivedQty,
+        remainingQty: l.remainingQty,
+      }))
+    );
   }
   return map;
 }
@@ -221,6 +267,7 @@ module.exports = {
   styleTotals,
   orderedByRow,
   adjustedByRow,
+  poLinesByRow,
   poBreakdownByRow,
   usageOf,
   ensureRowIds,
