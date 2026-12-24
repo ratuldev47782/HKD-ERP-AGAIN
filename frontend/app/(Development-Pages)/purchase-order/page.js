@@ -228,7 +228,6 @@ function PurchaseOrders({ user }) {
   const [adj, setAdj] = useState({}); // rowId -> stock adjustment (string)
   const [qtys, setQtys] = useState({}); // rowId -> NEW PO qty (string)
   const [off, setOff] = useState({}); // rowId -> true when unselected
-  const [prices, setPrices] = useState({});
   const [matLoading, setMatLoading] = useState(false);
   const [seasons, setSeasons] = useState([]);
   const [season, setSeason] = useState('');
@@ -373,7 +372,6 @@ function PurchaseOrders({ user }) {
     setPicked({});
     setAdj({});
     setQtys({});
-    setPrices({});
     setOff({});
     setShippingTerm('');
     setPaymentTerms('');
@@ -391,7 +389,6 @@ function PurchaseOrders({ user }) {
     setPicked({});
     setAdj({});
     setQtys({});
-    setPrices({});
   };
 
   /**
@@ -539,7 +536,7 @@ function PurchaseOrders({ user }) {
     orderedLines.forEach(({ it }) => m.set(it.unit, (m.get(it.unit) || 0) + Number(qtys[it.rowId])));
     return [...m.entries()];
   }, [orderedLines, qtys]);
-  const poValue = orderedLines.reduce((n, { it }) => n + Number(qtys[it.rowId]) * (Number(prices[it.rowId]) || 0), 0);
+  const poValue = orderedLines.reduce((n, { it }) => n + Number(qtys[it.rowId]) * (Number(it.unitPrice) || 0), 0);
 
   const submit = async (e, stockOnly = false) => {
     e.preventDefault();
@@ -567,7 +564,7 @@ function PurchaseOrders({ user }) {
           season,
           shippingTerm,
           paymentTerms,
-          lines: sending.map(({ it }) => ({ rowId: it.rowId, qty: stockOnly ? 0 : Number(qtys[it.rowId]), stockQty: adjNum(it), unitPrice: Number(prices[it.rowId]) || 0 })),
+          lines: sending.map(({ it }) => ({ rowId: it.rowId, qty: stockOnly ? 0 : Number(qtys[it.rowId]), stockQty: adjNum(it) })),
         }),
       });
       const used = data.po.lines.reduce((n, l) => n + (l.stockQty || 0), 0);
@@ -882,17 +879,23 @@ function PurchaseOrders({ user }) {
                                 <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Free stock ${fmtQty(it.pool.available)} · total received stock ${fmtQty(it.pool.poolTotal)} · committed/used ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
                                   {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
                                 </td>
-                                <td className={`${td} text-left text-[10px] leading-tight`}>
-                                  {it.previousPos?.length ? (
-                                    it.previousPos.map((p) => (
-                                      <span key={`${p.poId}|${p.poNo}`} className="block whitespace-nowrap" title={`${p.poNo} · ordered ${fmtQty(p.qty)} · received ${fmtQty(p.receivedQty)} · pending ${fmtQty(p.remainingQty)}`}>
-                                        <span className="font-semibold">{p.poNo}</span> · {fmtQty(p.qty)} / {fmtQty(p.receivedQty)} / {fmtQty(p.remainingQty)}
-                                      </span>
-                                    ))
-                                  ) : (
-                                    '—'
-                                  )}
-                                </td>
+                                <td className={`${td} text-left text-[10px] leading-tight`} style={{ maxWidth: 'none' }}>
+  {it.previousPos?.length ? (
+    it.previousPos.map((p) => (
+      <span
+        key={`${p.poId}|${p.poNo}`}
+        className="block whitespace-nowrap"
+        title={`${p.poNo} · stock ${fmtQty(p.stockQty)} · ordered ${fmtQty(p.qty)} · received ${fmtQty(p.receivedQty)} · pending ${fmtQty(p.remainingQty)}`}
+      >
+        <span className="font-semibold">{p.poNo}</span>
+        {p.qty > EPS ? ` · ${fmtQty(p.qty)} / ${fmtQty(p.receivedQty)} / ${fmtQty(p.remainingQty)}` : ''}
+        {p.stockQty > EPS ? <span className="text-teal-800"> · Stock {fmtQty(p.stockQty)}</span> : null}
+      </span>
+    ))
+  ) : (
+    '—'
+  )}
+</td>
                                 <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
                                 <td className={`${td} text-right`}>{fmtQty(it.receivedQty)}</td>
                                 <td className={`${td} text-right font-semibold ${it.remainingToReceiveQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(it.remainingToReceiveQty)}</td>
@@ -924,18 +927,9 @@ function PurchaseOrders({ user }) {
                                     className={`${cellInput} ${over ? 'border-red-700 text-red-700' : ''}`}
                                   />
                                 </td>
-                                <td className={`${td}`}>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={prices[it.rowId] ?? ''}
-                                    onChange={(e) => setPrices((p) => ({ ...p, [it.rowId]: decimalOnly(e.target.value) }))}
-                                    aria-label={`Unit price ${g.styleNo} ${it.materialName}`}
-                                    placeholder="0.00"
-                                    className={cellInput}
-                                  />
+                                <td className={`${td} text-right`} title="Unit price copied from the BOM row">{fmtMoney(it.unitPrice)}
                                 </td>
-                                <td className={`${td} text-right`}>{fmtMoney((Number(v) || 0) * (Number(prices[it.rowId]) || 0))}</td>
+                                <td className={`${td} text-right`}>{fmtMoney((Number(v) || 0) * (Number(it.unitPrice) || 0))}</td>
                               </tr>
                             </Fragment>
                           );

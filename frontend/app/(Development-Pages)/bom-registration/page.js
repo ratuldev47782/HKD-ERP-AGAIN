@@ -39,6 +39,7 @@ const COLS = [
   { key: 'cuttableWidth', label: 'Cuttable Width', w: 110 },
   { key: 'consumption', label: 'Consumption (per pc)', type: 'number', w: 120 },
   { key: 'wastage', label: 'Wastage %', type: 'number', max: 100, w: 85 },
+  { key: 'unitPrice', label: 'Unit Price ($)', type: 'number', w: 100 },
   { key: 'size', label: 'Size', w: 90 },
   { key: 'unit', label: 'Unit', type: 'select', options: UNITS, w: 85, required: true },
   { key: 'supplier', label: 'Supplier', w: 140 },
@@ -510,6 +511,8 @@ function BomRegistration({ user }) {
         if (Number.isNaN(w) || w < 0 || w > 100) return `${cat} row ${n + 1}: Wastage % must be between 0 and 100.`;
         const k = Number(list[n].consumption);
         if (Number.isNaN(k) || k < 0) return `${cat} row ${n + 1}: Consumption cannot be negative.`;
+        const price = Number(list[n].unitPrice);
+        if (Number.isNaN(price) || price < 0) return `${cat} row ${n + 1}: Unit price cannot be negative.`;
       }
     }
     return null;
@@ -522,7 +525,7 @@ function BomRegistration({ user }) {
     setMessage(null);
     try {
       const sorted = rows
-        .map((r) => ({ ...r, gmtsModel: selected.modelCode, wastage: Number(r.wastage) || 0, consumption: Number(r.consumption) || 0 }))
+        .map((r) => ({ ...r, gmtsModel: selected.modelCode, wastage: Number(r.wastage) || 0, consumption: Number(r.consumption) || 0, unitPrice: Number(r.unitPrice) || 0 }))
         .sort((a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category));
       const res = await fetch(`${API}/bom`, {
         method: 'PUT',

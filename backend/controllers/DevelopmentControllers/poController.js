@@ -87,6 +87,7 @@ async function loadGroups(customer, supplier, season = '') {
         supplier: r.supplier || '',
         consumption: r.consumption || 0,
         wastage: r.wastage || 0,
+        unitPrice: Number(r.unitPrice) || 0, // price comes from the BOM, never from the PO page
         requiredQty,
         stockQty, // already adjusted against active POs
         needQty,
@@ -226,16 +227,14 @@ async function createPo(req, res, next) {
     if (deliveryDate && deliveryDate < (etd || orderDate)) throw new HttpError(400, 'ETA cannot be before the ETD / order date.');
 
     if (!Array.isArray(req.body.lines) || req.body.lines.length === 0) throw new HttpError(400, 'Add at least one material with an order quantity.');
-    const wanted = new Map(); // rowId -> { qty, stock, price }
+    const wanted = new Map(); // rowId -> { qty, stock }
     for (const l of req.body.lines) {
       const qty = round3(Number(l.qty));
       const stockWanted = round3(Number(l.stockQty) || 0);
-      const price = Number(l.unitPrice) || 0;
       if (!l.rowId || !(qty >= 0) || !(qty > 0 || stockWanted > 0)) throw new HttpError(400, 'Every line needs a PO quantity or a stock quantity.');
       if (stockWanted < 0) throw new HttpError(400, 'Stock adjustment cannot be negative.');
-      if (price < 0) throw new HttpError(400, 'Unit price cannot be negative.');
       if (wanted.has(l.rowId)) throw new HttpError(400, 'The same material is listed twice.');
-      wanted.set(l.rowId, { qty, stock: stockWanted, price });
+      wanted.set(l.rowId, { qty, stock: stockWanted });
     }
 
     // Material details and limits always come from the BOM on the server.
@@ -319,7 +318,7 @@ async function createPo(req, res, next) {
             size: p.it.size,
             unit: p.it.unit,
             requiredQty: p.it.requiredQty,
-            unitPrice: p.price,
+            unitPrice: Number(p.it.unitPrice) || 0, // copied from the BOM row
             qty: p.qty,
             stockQty: got,
             stockSources: sources,
@@ -413,7 +412,7 @@ function mergeSources(a, b) {
  *       smaller than the stock itself (the excess reserved stock).
  *     - total goes UP:   extra stock is reserved from the pool first; what the pool cannot cover
  *       becomes extra PO qty.
- *   body.unitPrice = new unit price.
+ *   body.unitPrice = removed: the line price always comes from the BOM row.
  * Every change is written to the PO's stock adjustment history and to the stock ledger.
  */
 async function updatePoLine(req, res, next) {
@@ -494,12 +493,6 @@ async function updatePoLine(req, res, next) {
         at: new Date(),
         by: req.currentUser.username,
       });
-    }
-
-    if (req.body.unitPrice !== undefined) {
-      const price = Number(req.body.unitPrice);
-      if (Number.isNaN(price) || price < 0) throw new HttpError(400, 'Unit price cannot be negative.');
-      line.unitPrice = price;
     }
 
     try {

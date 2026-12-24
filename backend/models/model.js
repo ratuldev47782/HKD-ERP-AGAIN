@@ -155,6 +155,7 @@ const bomRowSchema = sub({
   ...material(),
   consumption: num({ min: 0 }),
   wastage: num({ min: 0, max: 100 }),
+  unitPrice: num({ min: 0 }),
   stockQty: num({ min: 0 }),
   track: { type: trackSchema, default: undefined },
 });

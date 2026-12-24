@@ -35,6 +35,7 @@ const FIELDS = [
   'cuttableWidth',
   'consumption',
   'wastage',
+  'unitPrice',
   'size',
   'unit',
   'supplier',
