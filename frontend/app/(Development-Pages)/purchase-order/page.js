@@ -198,12 +198,69 @@ function buildIndex(pos) {
   return { haystacks, suggestions: [...sugg.values()] };
 }
 
+const PO_VIEW = {
+  list: ['styleNo', 'modelCode', 'supplier', 'season', 'articleCode', 'category', 'materialName', 'materialColorName', 'unit', 'countryOrigin'].map((k) => MAT_COLS.find((c) => c.key === k)),
+  cols: { pin: [] },
+};
+
+function useClickFreeze() {
+  const [pins, setPins] = useState([]);
+  useEffect(() => {
+    try { setPins(JSON.parse(localStorage.getItem('po-click-pins')) || []); } catch {}
+  }, []);
+
+  useEffect(() => {
+    const toggle = (label) => {
+      const next = pins.includes(label) ? pins.filter((p) => p !== label) : [...pins, label];
+      setPins(next);
+      try { localStorage.setItem('po-click-pins', JSON.stringify(next)); } catch {}
+    };
+    document.querySelectorAll('table[data-freeze]').forEach((table) => {
+      const head = table.tHead.rows[0];
+      const count = head.cells.length;
+      const rows = [...table.rows].filter((row) => row.cells.length === count);
+      rows.forEach((row) => [...row.cells].forEach((c, i) => { if (c.dataset.col === undefined) c.dataset.col = i; }));
+
+      const names = [];
+      [...head.cells].forEach((c) => { names[c.dataset.col] = c.textContent.trim(); });
+      const rank = (c) => (names[c.dataset.col] === 'Select' ? 0 : pins.includes(names[c.dataset.col]) ? 1 : 2);
+
+      rows.forEach((row) => {
+        [...row.cells]
+          .sort((a, b) => rank(a) - rank(b) || a.dataset.col - b.dataset.col)
+          .forEach((c) => row.appendChild(c));
+      });
+
+      const lefts = [];
+      let left = 0;
+      [...head.cells].forEach((c) => {
+        if (rank(c) < 2) { lefts[c.dataset.col] = left; left += c.offsetWidth; }
+      });
+
+      rows.forEach((row) => [...row.cells].forEach((cell) => {
+        const name = names[cell.dataset.col];
+        const isHead = cell.tagName === 'TH';
+        const on = rank(cell) < 2;
+        if (isHead && name !== 'Select') {
+          cell.style.cursor = 'pointer';
+          cell.onclick = () => toggle(name);
+        }
+        cell.style.position = on ? 'sticky' : '';
+        cell.style.left = on ? `${lefts[cell.dataset.col]}px` : '';
+        cell.style.zIndex = on ? (isHead ? '20' : '1') : '';
+        cell.style.backgroundColor = rank(cell) === 1 ? (isHead ? '#99f6e4' : '#f0fdfa') : '';
+      }));
+    });
+  });
+}
+
 function PurchaseOrders({ user }) {
   const [pos, setPos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
-  const view = useCols();
+  const view = PO_VIEW;
+  useClickFreeze();
 
   const [expanded, setExpanded] = useState({});
   const [showCancelled, setShowCancelled] = useState(false);
@@ -832,10 +889,8 @@ function PurchaseOrders({ user }) {
                 <p className="text-[11px] text-zinc-500">
                   Stock adjustment is taken only from actual free stock and reserved for this PO when you save. Received qty of active POs is shown as Previous PO received and is not treated as available stock. <span className="font-medium text-zinc-700">New PO qty</span> is the remaining purchase requirement after the stock adjustment. Stock + new PO qty cannot be more than the remaining BOM requirement.
                 </p>
-
-                <FieldPicker view={view} />
                 <div className="max-h-[65vh] overflow-auto rounded-md border border-zinc-300">
-                  <table className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
+                  <table data-freeze="form" className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
                     <thead className={thead}>
                       <tr>
                         <th className={`${th} sticky left-0 z-20 bg-zinc-100`} style={{ width: 48, minWidth: 48 }}>Select</th>
@@ -1114,10 +1169,8 @@ function PurchaseOrders({ user }) {
                               {po.remarks ? `Remarks: ${po.remarks} · ` : ''}
                               {editable ? 'Line total = stock adjusted + PO qty. Changing it recalculates the stock reservation.' : 'View only.'}
                             </p>
-
-                            <FieldPicker view={view} />
                             <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
-                              <table className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
+                              <table data-freeze="list" className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
                                 <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
                                   <tr>
                                     <MatHead view={view} />
