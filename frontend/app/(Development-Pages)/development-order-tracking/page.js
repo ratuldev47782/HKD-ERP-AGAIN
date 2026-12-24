@@ -2,7 +2,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, Save } from 'lucide-react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
@@ -52,6 +52,8 @@ const WIDTH = COLS.reduce((n, c) => n + c[2], 0);
 
 const fmtDate = (v) => (v ? new Date(v).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).replace(/ /g, '-') : '');
 const uniq = (list) => [...new Set(list)].sort();
+// Rows with the same season + style + model stay together.
+const groupKey = (r) => [r.season, r.styleNo, r.modelCode].join('|');
 
 function Tracking({ user }) {
   const [records, setRecords] = useState([]);
@@ -122,6 +124,7 @@ function Tracking({ user }) {
   const seasons = useMemo(() => uniq(records.map((r) => r.season)), [records]);
   const styleNos = uniq(inSeason.map((r) => r.styleNo));
   const models = uniq(inSeason.filter((r) => !filter.styleNo || r.styleNo === filter.styleNo).map((r) => r.modelCode));
+  const sortedRows = useMemo(() => [...rows].sort((a, b) => groupKey(a).localeCompare(groupKey(b))), [rows]);
 
   const setCell = (row, field, value) => {
     setEdits((all) => {
@@ -232,10 +235,17 @@ function Tracking({ user }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.key}>
-                  {COLS.map((c) => <td key={c[1]} className="border border-zinc-300 p-0">{renderCell(row, c)}</td>)}
-                </tr>
+              {sortedRows.map((row, i) => (
+                <Fragment key={row.key}>
+                  {i > 0 && groupKey(row) !== groupKey(sortedRows[i - 1]) ? (
+                    <tr aria-hidden="true">
+                      <td colSpan={COLS.length} className="h-4 border border-zinc-300 bg-zinc-200 p-0" />
+                    </tr>
+                  ) : null}
+                  <tr>
+                    {COLS.map((c) => <td key={c[1]} className="border border-zinc-300 p-0">{renderCell(row, c)}</td>)}
+                  </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>
