@@ -41,8 +41,8 @@ const seasonRank = (season) => {
 const styleKeyOf = (k) => `${norm(k.styleNo)}|${norm(k.modelCode)}|${norm(k.season)}`;
 const poolKeyOf = (k) => `${styleKeyOf(k)}|${norm(k.articleCode)}`;
 
-// Received - reserved (own) - reserved (free pool) for one stock document.
-const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0));
+// Received - reserved (own) - reserved (free pool) - deducted by approved CAD requisitions.
+const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.requisitionUsedQty || 0));
 const whoIs = (u) => ({ userId: u._id, username: u.username });
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -247,11 +247,16 @@ async function tryReserve(id, bucket, take, ctx) {
     $subtract: [
       {
         $subtract: [
-          { $ifNull: ['$receivedQty', 0] },
-          { $ifNull: ['$reservedQty', 0] },
+          {
+            $subtract: [
+              { $ifNull: ['$receivedQty', 0] },
+              { $ifNull: ['$reservedQty', 0] },
+            ],
+          },
+          { $ifNull: ['$releasedUsedQty', 0] },
         ],
       },
-      { $ifNull: ['$releasedUsedQty', 0] },
+      { $ifNull: ['$requisitionUsedQty', 0] },
     ],
   };
   // The guard and the increment are ONE atomic operation: two POs can never take the same stock.
@@ -510,7 +515,8 @@ async function completeSeason(req, res, next) {
 }
 
 module.exports = {
-  // used by poController / receivingController
+  // used by poController / receivingController / requisitionController
+  leftOf,
   seasonRank,
   poolKeyOf,
   syncStockFromReceipts,

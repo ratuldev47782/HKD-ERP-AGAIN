@@ -20,6 +20,7 @@ const salesStyleController = require('../controllers/SalesController/salesStyleC
 const bookingBomController = require('../controllers/SalesController/bookingBomController');
 const cadController = require('../controllers/CadController/cadController');
 const cadStatusController = require('../controllers/CadController/cadStatusController');
+const requisitionController = require('../controllers/CadController/requisitionController');
 const bulkPo = require('../controllers/McControllers/bulkPoController');
 const bulkTracking = require('../controllers/McControllers/bulkTrackingController');
 const { authMiddleware, adminMiddleware } = require('../middleware/authMiddleware');
@@ -112,6 +113,15 @@ router.patch('/cad/boms/:bomId/proceed', authMiddleware, cadController.proceedTo
 // CAD status form, Techpack versions and notifications.
 router.get('/cad/status', authMiddleware, cadStatusController.listCadStatus);
 router.put('/cad/status/:styleId', authMiddleware, cadStatusController.saveCadStatus);
+
+// ---- CAD: Material Requisitions (CAD creates, Development Store approves) ----
+router.get('/requisitions/options', authMiddleware, requisitionController.listOptions);
+router.get('/requisitions/materials', authMiddleware, requisitionController.getMaterials);
+router.get('/requisitions', authMiddleware, requisitionController.listRequisitions);
+router.post('/requisitions', authMiddleware, requisitionController.createRequisition);
+router.get('/requisitions/:id', authMiddleware, requisitionController.getRequisition);
+router.post('/requisitions/:id/approve', authMiddleware, requisitionController.approveRequisition);
+router.post('/requisitions/:id/reject', authMiddleware, requisitionController.rejectRequisition);
 
 // ---- MC: bulk Purchase Orders and Order Tracking ----
 router.get('/bulk/po/customers', authMiddleware, bulkPo.listCustomers);

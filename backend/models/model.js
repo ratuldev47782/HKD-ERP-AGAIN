@@ -349,12 +349,13 @@ salesStyleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true }
 /* ---------- Development material stock ---------- */
 const stockLedgerSchema = sub({
   entryId: { type: String, required: true },
-  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in'], required: true },
+  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in', 'Requisition'], required: true },
   bucket: { type: String, enum: ['Own', 'Released', ''], default: '' },
   qty: { type: Number, required: true },
   at: { type: Date, default: Date.now },
   by: { type: registeredBySchema, default: null },
   poId: S(), poNo: S(), buyer: S(), rowId: S(), styleNo: S(), modelCode: S(), season: S(),
+  requisitionId: S(), requisitionNo: S(),
   note: { type: String, default: '', maxlength: 200 },
 });
 const materialStockSchema = new Schema(
@@ -366,11 +367,78 @@ const materialStockSchema = new Schema(
     receivedQty: num({ min: 0 }),
     reservedQty: num({ min: 0 }),
     releasedUsedQty: num({ min: 0 }),
+    requisitionUsedQty: num({ min: 0 }), // deducted by approved CAD material requisitions
     ledger: { type: [stockLedgerSchema], default: [] },
   },
   options('DevelopmentMaterialStock', true)
 );
 materialStockSchema.index({ styleNo: 1, modelCode: 1, season: 1, articleCode: 1 }, { unique: true });
+
+/* ---------- CAD material requisitions ---------- */
+const requisitionItemSchema = sub({
+  articleCode: req(80),
+  category: str(40),
+  materialName: str(120),
+  materialColorName: str(80),
+  unit: str(20),
+  pcs: { type: Number, required: true, min: 1 },
+  wastage: num({ min: 0, max: 100 }),
+  consumption: num({ min: 0 }),
+  requestedQty: { type: Number, required: true, min: 0 },
+  availableAtRequest: num({ min: 0 }),
+});
+const requisitionDeductionSchema = sub({
+  stockId: req(40),
+  articleCode: str(80),
+  styleNo: str(60),
+  modelCode: str(60),
+  season: str(60),
+  unit: str(20),
+  qty: num({ min: 0 }),
+  availableBefore: num({ min: 0 }),
+  remainingAfter: num({ min: 0 }),
+});
+const requisitionEventSchema = sub({
+  at: { type: Date, default: Date.now },
+  by: str(60),
+  action: str(40),
+  text: str(500),
+});
+const materialRequisitionSchema = new Schema(
+  {
+    requisitionNo: req(40, { unique: true }),
+    date: { type: Date, required: true },
+    buyer: req(80),
+    season: req(60, UP),
+    styleNo: req(60, UP),
+    modelCode: req(60, UP),
+    requestedBy: { type: registeredBySchema, required: true },
+    status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending' },
+    items: {
+      type: [requisitionItemSchema],
+      validate: { validator: (v) => Array.isArray(v) && v.length > 0, message: 'Add at least one article code.' },
+    },
+    approval: {
+      type: sub({
+        approvedBy: { type: registeredBySchema, default: null },
+        approvedAt: date(),
+        deductions: { type: [requisitionDeductionSchema], default: [] },
+        mode: str(20), // 'transaction' or 'compensating' (standalone MongoDB)
+      }),
+      default: null,
+    },
+    rejection: {
+      type: sub({
+        rejectedBy: { type: registeredBySchema, default: null },
+        rejectedAt: date(),
+        reason: str(500),
+      }),
+      default: null,
+    },
+    history: { type: [requisitionEventSchema], default: [] },
+  },
+  options('DevelopmentMaterialRequisitions', true)
+);
 
 module.exports = {
   User: models.User || model('User', userSchema),
@@ -378,6 +446,7 @@ module.exports = {
   DevelopmentBom: models.DevelopmentBom || model('DevelopmentBom', developmentBomSchema),
   DevelopmentPurchaseOrder: models.DevelopmentPurchaseOrder || model('DevelopmentPurchaseOrder', purchaseOrderSchema),
   DevelopmentMaterialStock: models.DevelopmentMaterialStock || model('DevelopmentMaterialStock', materialStockSchema),
+  MaterialRequisition: models.MaterialRequisition || model('MaterialRequisition', materialRequisitionSchema),
   SalesStyle: models.SalesStyle || model('SalesStyle', salesStyleSchema),
   SHIPPING_TERMS,
   PAYMENT_TERMS,

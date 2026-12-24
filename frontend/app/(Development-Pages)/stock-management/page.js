@@ -3,7 +3,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Search, X } from 'lucide-react';
+import { Check, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
 /* ---------- theme constants (Flat Teal & Zinc) ---------- */
@@ -24,15 +24,30 @@ const fmtQty = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDi
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—');
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
 const recordKey = (r) => `${r.styleNo}|${r.modelCode}|${r.season}`;
+const reqStatusCls = (status) =>
+  status === 'Approved'
+    ? 'border-teal-700 text-teal-800'
+    : status === 'Rejected'
+      ? 'border-red-300 text-red-700'
+      : 'border-amber-600 text-amber-800';
 
 function StockManagement({ user }) {
   const [message, setMessage] = useState(null);
   const [filters, setFilters] = useState({ styleNo: '', modelCode: '', season: '' });
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState('seasons'); // 'seasons' | 'articles'
+  const [tab, setTab] = useState('seasons'); // 'seasons' | 'articles' | 'requisitions'
   const [articleRows, setArticleRows] = useState([]);
   const [articleLoading, setArticleLoading] = useState(false);
+
+  // CAD material requisitions sent to the Development Store
+  const [reqs, setReqs] = useState([]);
+  const [reqLoading, setReqLoading] = useState(false);
+  const [reqDetail, setReqDetail] = useState(null);
+  const [reqDetailLoading, setReqDetailLoading] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
 
   // materials of the selected style record
   const [selected, setSelected] = useState(null); // { styleNo, modelCode, season }
@@ -90,6 +105,93 @@ function StockManagement({ user }) {
   useEffect(() => {
     if (tab === 'articles') loadArticles();
   }, [tab, loadArticles]);
+
+  const loadRequisitions = useCallback(async () => {
+    setReqLoading(true);
+    try {
+      const d = await call('/requisitions');
+      setReqs(d.requisitions || []);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setReqLoading(false);
+    }
+  }, [call]);
+
+  useEffect(() => {
+    if (tab === 'requisitions') loadRequisitions();
+  }, [tab, loadRequisitions]);
+
+  const refreshRequisition = useCallback(
+    async (id) => {
+      try {
+        const d = await call(`/requisitions/${id}`);
+        setReqDetail(d.requisition);
+      } catch (err) {
+        setMessage({ type: 'error', text: err.message });
+      }
+    },
+    [call]
+  );
+
+  const openRequisition = async (id) => {
+    setReqDetailLoading(true);
+    setRejectOpen(false);
+    setRejectReason('');
+    setMessage(null);
+    try {
+      const d = await call(`/requisitions/${id}`);
+      setReqDetail(d.requisition);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setReqDetailLoading(false);
+    }
+  };
+
+  const approveRequisition = async () => {
+    if (!reqDetail) return;
+    if (!window.confirm(`Approve ${reqDetail.requisitionNo} and deduct stock for ${reqDetail.items.length} article code(s)?`)) return;
+    setReqBusy(true);
+    setMessage(null);
+    try {
+      const d = await call(`/requisitions/${reqDetail.id}/approve`, { method: 'POST' });
+      setMessage({
+        type: 'ok',
+        text: `${d.requisition.requisitionNo} approved. Stock deducted for ${d.requisition.approval?.deductions?.length || 0} article code(s).`,
+      });
+      await Promise.all([loadRequisitions(), refreshRequisition(reqDetail.id)]);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+      await refreshRequisition(reqDetail.id);
+      await loadRequisitions();
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
+  const rejectRequisition = async () => {
+    if (!reqDetail) return;
+    const reason = rejectReason.trim();
+    if (!reason) return setMessage({ type: 'error', text: 'Enter the rejection reason.' });
+    setReqBusy(true);
+    setMessage(null);
+    try {
+      const d = await call(`/requisitions/${reqDetail.id}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      setMessage({ type: 'ok', text: `${d.requisition.requisitionNo} rejected. Stock was not changed.` });
+      setRejectOpen(false);
+      setRejectReason('');
+      await Promise.all([loadRequisitions(), refreshRequisition(reqDetail.id)]);
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setReqBusy(false);
+    }
+  };
 
   const loadMaterials = useCallback(
     async (rec, { keepMessage = false } = {}) => {
@@ -177,6 +279,7 @@ function StockManagement({ user }) {
         {[
           { key: 'seasons', label: 'Style, model and season' },
           { key: 'articles', label: 'By article code' },
+          { key: 'requisitions', label: 'Material Requisitions' },
         ].map((t) => (
           <button
             key={t.key}
@@ -226,6 +329,208 @@ function StockManagement({ user }) {
             </table>
           </div>
         </section>
+      ) : null}
+
+      {/* ---------------- MATERIAL REQUISITIONS (CAD -> Store) ---------------- */}
+      {tab === 'requisitions' ? (
+        <>
+          <section className="mb-4 rounded-md border border-zinc-300 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold">Material requisitions</h3>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  Requisitions sent by CAD. Open a row to review, approve or reject it. Stock is deducted only on approval, from the exact buyer, season, style, model and article code.
+                </p>
+              </div>
+              <button type="button" onClick={loadRequisitions} disabled={reqLoading} className={btnSecondary}>
+                <span className="inline-flex items-center gap-2">
+                  <RefreshCw className={`h-4 w-4 ${reqLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden="true" /> Refresh
+                </span>
+              </button>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full min-w-[1100px] text-left text-[13px]">
+                <thead className={thead}>
+                  <tr>
+                    <th className={th}>Requisition no</th>
+                    <th className={th}>Date</th>
+                    <th className={th}>Buyer</th>
+                    <th className={th}>Season</th>
+                    <th className={th}>Style</th>
+                    <th className={th}>Model</th>
+                    <th className={`${th} text-right`}>Total article codes</th>
+                    <th className={th}>Requested by</th>
+                    <th className={th}>Status</th>
+                    <th className={th} />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                  {reqLoading ? (
+                    <tr><td colSpan={10} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                  ) : reqs.length === 0 ? (
+                    <tr><td colSpan={10} className="px-4 py-12 text-center text-sm text-zinc-500">No material requisition from CAD yet.</td></tr>
+                  ) : (
+                    reqs.map((r) => (
+                      <tr key={r.id} className={reqDetail?.id === r.id ? 'bg-teal-50' : 'hover:bg-zinc-50'}>
+                        <td className={`${td} font-semibold`}>{r.requisitionNo}</td>
+                        <td className={td}>{fmtDate(r.date)}</td>
+                        <td className={td}>{r.buyer}</td>
+                        <td className={td}>{r.season}</td>
+                        <td className={td}>{r.styleNo}</td>
+                        <td className={td}>{r.modelCode}</td>
+                        <td className={`${td} text-right`}>{fmtQty(r.totalArticles)}</td>
+                        <td className={td}>{r.requestedBy || '—'}</td>
+                        <td className={td}>
+                          <span className={`rounded-md border px-1.5 py-0.5 text-xs ${reqStatusCls(r.status)}`}>{r.status}</span>
+                        </td>
+                        <td className={td}>
+                          <button type="button" onClick={() => openRequisition(r.id)} disabled={reqDetailLoading} className={btnSmall}>
+                            {reqDetail?.id === r.id ? 'Refresh' : 'Open'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {reqDetail ? (
+            <section className="rounded-md border border-zinc-300 bg-white">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    {reqDetail.requisitionNo}
+                    <span className="ml-2 font-normal text-zinc-500">
+                      {fmtDate(reqDetail.date)} · {reqDetail.buyer} · {reqDetail.styleNo} / {reqDetail.modelCode} · {reqDetail.season}
+                    </span>
+                  </h3>
+                  <p className="mt-0.5 text-xs text-zinc-500">
+                    Requested by {reqDetail.requestedBy?.username || '—'}
+                    {reqDetail.status === 'Approved' && reqDetail.approval?.approvedBy
+                      ? ` · Approved by ${reqDetail.approval.approvedBy.username} on ${fmtDate(reqDetail.approval.approvedAt)}`
+                      : ''}
+                    {reqDetail.status === 'Rejected' && reqDetail.rejection?.rejectedBy
+                      ? ` · Rejected by ${reqDetail.rejection.rejectedBy.username} on ${fmtDate(reqDetail.rejection.rejectedAt)}`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`rounded-md border px-1.5 py-0.5 text-xs ${reqStatusCls(reqDetail.status)}`}>{reqDetail.status}</span>
+                  <button type="button" onClick={() => { setReqDetail(null); setRejectOpen(false); setRejectReason(''); }} aria-label="Close requisition" className={`rounded-md p-1.5 text-zinc-500 hover:bg-zinc-50 ${focus}`}>
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {reqDetail.status === 'Rejected' ? (
+                <p className="border-b border-zinc-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                  Rejection reason: {reqDetail.rejection?.reason || '—'}
+                </p>
+              ) : null}
+
+              {reqDetail.status === 'Pending' ? (
+                <div className="border-b border-zinc-200 px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={approveRequisition} disabled={reqBusy} className={btnPrimary}>
+                      <span className="inline-flex items-center gap-2">
+                        {reqBusy ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Check className="h-4 w-4" aria-hidden="true" />}
+                        Approve and deduct stock
+                      </span>
+                    </button>
+                    <button type="button" onClick={() => setRejectOpen((v) => !v)} disabled={reqBusy} className={btnSecondary}>
+                      Reject
+                    </button>
+                    <span className="text-xs text-zinc-500">If one article code has too little stock, the whole approval is stopped and nothing is deducted.</span>
+                  </div>
+                  {rejectOpen ? (
+                    <div className="mt-3 rounded-md border border-zinc-300 bg-zinc-50 p-3">
+                      <label className={labelCls} htmlFor="reject-reason">Rejection reason *</label>
+                      <textarea
+                        id="reject-reason"
+                        rows={2}
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="Write why this requisition is rejected"
+                        className={inputCls}
+                      />
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" onClick={rejectRequisition} disabled={reqBusy || !rejectReason.trim()} className={`${btnSecondary} border-red-300 text-red-700 hover:bg-red-50`}>
+                          Confirm reject
+                        </button>
+                        <button type="button" onClick={() => { setRejectOpen(false); setRejectReason(''); }} disabled={reqBusy} className={btnSecondary}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className="overflow-auto">
+                <table className="w-full min-w-[1250px] text-left text-[13px]">
+                  <thead className={thead}>
+                    <tr>
+                      <th className={th}>Article code</th>
+                      <th className={th}>Material</th>
+                      <th className={th}>Color</th>
+                      <th className={th}>Unit</th>
+                      <th className={`${th} text-right`}>Pcs</th>
+                      <th className={`${th} text-right`}>Wastage %</th>
+                      <th className={`${th} text-right`}>Consumption</th>
+                      <th className={`${th} text-right`}>Requested qty</th>
+                      <th className={`${th} text-right`}>Available stock now</th>
+                      <th className={`${th} text-right`}>Deducted qty</th>
+                      <th className={`${th} text-right`}>Remaining after</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                    {reqDetail.items.map((it) => {
+                      const deduction = (reqDetail.approval?.deductions || []).find((d) => d.articleCode === it.articleCode);
+                      const short = reqDetail.status === 'Pending' && !it.sufficient;
+                      return (
+                        <tr key={it.articleCode} className={short ? 'bg-red-50/60' : 'hover:bg-zinc-50'}>
+                          <td className={`${td} font-semibold`}>{it.articleCode}</td>
+                          <td className={td}>{it.materialName}</td>
+                          <td className={td}>{it.materialColorName || '—'}</td>
+                          <td className={td}>{it.unit}</td>
+                          <td className={`${td} text-right`}>{fmtQty(it.pcs)}</td>
+                          <td className={`${td} text-right`}>{fmtQty(it.wastage)}</td>
+                          <td className={`${td} text-right`}>{fmtQty(it.consumption)}</td>
+                          <td className={`${td} text-right font-semibold`}>{fmtQty(it.requestedQty)}</td>
+                          <td className={`${td} text-right font-semibold ${short ? 'text-red-700' : it.currentAvailableQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>
+                            {fmtQty(it.currentAvailableQty)}
+                            {short ? <span className="block text-[11px] font-medium text-red-700">Insufficient stock</span> : null}
+                          </td>
+                          <td className={`${td} text-right font-semibold ${deduction ? 'text-teal-800' : 'text-zinc-500'}`}>
+                            {deduction ? fmtQty(deduction.qty) : '—'}
+                          </td>
+                          <td className={`${td} text-right ${deduction ? '' : 'text-zinc-500'}`}>
+                            {deduction ? fmtQty(deduction.remainingAfter) : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {(reqDetail.history || []).length ? (
+                <div className="border-t border-zinc-200 px-4 py-3">
+                  <h4 className="mb-1.5 text-xs font-semibold text-zinc-900">History</h4>
+                  <ul className="space-y-1 text-xs text-zinc-600">
+                    {reqDetail.history.map((h, i) => (
+                      <li key={`${h.at}-${i}`}>
+                        <span className="tabular-nums text-zinc-500">{fmtDate(h.at)}</span> · <span className="font-medium text-zinc-800">{h.by || 'system'}</span> · {h.action} — {h.text}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+        </>
       ) : null}
 
       {/* ---------------- SEARCH ---------------- */}

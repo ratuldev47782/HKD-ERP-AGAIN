@@ -49,6 +49,7 @@ const GROUPS = [
     links: [
       { href: '/cad-tackpack', label: 'CAD Tackpack', icon: FileText },
       { href: '/cad-bom', label: 'CAD BOM', icon: Ruler },
+      { href: '/cad-material-requisition', label: 'Material Requisition', icon: ClipboardList },
     ],
   },
 ];
