@@ -43,6 +43,25 @@ const eq = (a, b) => String(a || '').trim().toUpperCase() === String(b || '').tr
 // Received = valid (not voided) receipts of the Material Receiving Store.
 const receivedOf = (po, rowId) => round3((po.receipts || []).reduce((n, r) => (r.rowId === rowId && !r.voided ? n + r.qty : n), 0));
 
+/* ---------- group rows by style + model + season ---------- */
+const styleKey = (r) => [r.styleNo, r.modelCode, r.season].map((v) => String(v || '').trim().toUpperCase()).join('|');
+const sortByStyle = (rows) => {
+  const m = new Map();
+  rows.forEach((r) => {
+    const k = styleKey(r);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(r);
+  });
+  return [...m.values()].flat();
+};
+// Blank row between two groups.
+const gapRow = (rows, i, span) =>
+  i > 0 && styleKey(rows[i - 1]) !== styleKey(rows[i]) ? (
+    <tr aria-hidden="true">
+      <td colSpan={span} className="h-3 border-b border-zinc-400 bg-white p-0" />
+    </tr>
+  ) : null;
+
 /* ---------- every BOM field, shown the same way in the form and in expanded POs ---------- */
 const MAT_COLS = [
   { key: 'bomNo', label: 'BOM no', cls: 'whitespace-nowrap font-semibold' },
@@ -465,6 +484,7 @@ function PurchaseOrders({ user }) {
     () => groups.filter((g) => picked[groupKey(g)]).flatMap((g) => g.items.map((it) => ({ g, it, row: { ...it, bomNo: g.bomNo, styleNo: g.styleNo, modelCode: g.modelCode, season: g.season } }))),
     [groups, picked]
   );
+  const formRows = lines.map((l) => l.row);
 
   const adjNum = (it) => Number(adj[it.rowId]) || 0;
   // Stock is only reserved on lines that have a new PO qty.
@@ -840,63 +860,66 @@ function PurchaseOrders({ user }) {
                           <td colSpan={MAT_COLS.length + 10} className="px-4 py-8 text-center text-sm text-zinc-500">Select at least one style and model above.</td>
                         </tr>
                       ) : (
-                        lines.map(({ g, it, row }) => {
+                        lines.map(({ g, it, row }, i) => {
                           const v = qtys[it.rowId] ?? '';
                           const remaining = Math.max(it.remainingQty, 0);
                           const none = remaining <= 0;
                           const over = Number(v) + adjNum(it) > remaining + EPS;
                           const noArticle = !it.articleCode;
                           return (
-                            <tr key={it.rowId} className="hover:bg-zinc-50">
-                              <td className={`${td} sticky left-0 z-[1] bg-white`}>
-                                <input type="checkbox" checked={!off[it.rowId]} onChange={(e) => setOff((m) => ({ ...m, [it.rowId]: !e.target.checked }))} aria-label={`Select ${g.styleNo} ${it.materialName}`} className="accent-teal-800" />
-                              </td>
-                              <MatCells row={row} view={view} start={48} />
-                              <td className={`${td} text-right`} title={it.consumption ? undefined : 'Enter the consumption in the BOM first'}>{fmtQty(it.requiredQty)}</td>
-                              <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
-                                {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
-                              </td>
-                              <td className={`${td}`}>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={adj[it.rowId] ?? ''}
-                                  disabled={none || noArticle || !(it.pool?.available > EPS)}
-                                  onChange={(e) => onAdj(g, it, e.target.value)}
-                                  aria-label={`Stock adjustment ${g.styleNo} ${it.materialName}`}
-                                  placeholder="0"
-                                  className={`${cellInput} ${adjNum(it) > 0 ? 'border-teal-700 bg-teal-50' : ''}`}
-                                />
-                              </td>
-                              <td className={`${td} text-right`}>{fmtQty(it.stockQty)}</td>
-                              <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
-                              <td className={`${td} text-right font-semibold ${none ? 'text-zinc-500' : 'text-teal-800'}`}>{fmtQty(remaining)}</td>
-                              <td className={`${td}`}>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="any"
-                                  value={v}
-                                  disabled={none}
-                                  onChange={(e) => setQtys((q) => ({ ...q, [it.rowId]: e.target.value }))}
-                                  aria-label={`New PO qty ${g.styleNo} ${it.materialName}`}
-                                  placeholder={none ? 'Fully covered' : '0'}
-                                  className={`${cellInput} ${over ? 'border-red-700 text-red-700' : ''}`}
-                                />
-                              </td>
-                              <td className={`${td}`}>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={prices[it.rowId] ?? ''}
-                                  onChange={(e) => setPrices((p) => ({ ...p, [it.rowId]: decimalOnly(e.target.value) }))}
-                                  aria-label={`Unit price ${g.styleNo} ${it.materialName}`}
-                                  placeholder="0.00"
-                                  className={cellInput}
-                                />
-                              </td>
-                              <td className={`${td} text-right`}>{fmtMoney((Number(v) || 0) * (Number(prices[it.rowId]) || 0))}</td>
-                            </tr>
+                            <Fragment key={it.rowId}>
+                              {gapRow(formRows, i, view.list.length + 10)}
+                              <tr className="hover:bg-zinc-50">
+                                <td className={`${td} sticky left-0 z-[1] bg-white`}>
+                                  <input type="checkbox" checked={!off[it.rowId]} onChange={(e) => setOff((m) => ({ ...m, [it.rowId]: !e.target.checked }))} aria-label={`Select ${g.styleNo} ${it.materialName}`} className="accent-teal-800" />
+                                </td>
+                                <MatCells row={row} view={view} start={48} />
+                                <td className={`${td} text-right`} title={it.consumption ? undefined : 'Enter the consumption in the BOM first'}>{fmtQty(it.requiredQty)}</td>
+                                <td className={`${td} text-right ${noArticle ? 'text-red-700' : ''}`} title={noArticle ? 'This BOM row has no Article Code' : it.pool ? `Total ${fmtQty(it.pool.poolTotal)} · previously adjusted ${fmtQty(it.pool.previouslyAdjusted)}` : undefined}>
+                                  {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
+                                </td>
+                                <td className={`${td}`}>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={adj[it.rowId] ?? ''}
+                                    disabled={none || noArticle || !(it.pool?.available > EPS)}
+                                    onChange={(e) => onAdj(g, it, e.target.value)}
+                                    aria-label={`Stock adjustment ${g.styleNo} ${it.materialName}`}
+                                    placeholder="0"
+                                    className={`${cellInput} ${adjNum(it) > 0 ? 'border-teal-700 bg-teal-50' : ''}`}
+                                  />
+                                </td>
+                                <td className={`${td} text-right`}>{fmtQty(it.stockQty)}</td>
+                                <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
+                                <td className={`${td} text-right font-semibold ${none ? 'text-zinc-500' : 'text-teal-800'}`}>{fmtQty(remaining)}</td>
+                                <td className={`${td}`}>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    value={v}
+                                    disabled={none}
+                                    onChange={(e) => setQtys((q) => ({ ...q, [it.rowId]: e.target.value }))}
+                                    aria-label={`New PO qty ${g.styleNo} ${it.materialName}`}
+                                    placeholder={none ? 'Fully covered' : '0'}
+                                    className={`${cellInput} ${over ? 'border-red-700 text-red-700' : ''}`}
+                                  />
+                                </td>
+                                <td className={`${td}`}>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={prices[it.rowId] ?? ''}
+                                    onChange={(e) => setPrices((p) => ({ ...p, [it.rowId]: decimalOnly(e.target.value) }))}
+                                    aria-label={`Unit price ${g.styleNo} ${it.materialName}`}
+                                    placeholder="0.00"
+                                    className={cellInput}
+                                  />
+                                </td>
+                                <td className={`${td} text-right`}>{fmtMoney((Number(v) || 0) * (Number(prices[it.rowId]) || 0))}</td>
+                              </tr>
+                            </Fragment>
                           );
                         })
                       )}
@@ -1096,7 +1119,7 @@ function PurchaseOrders({ user }) {
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-                                  {po.lines.map((l) => {
+                                  {sortByStyle(po.lines).map((l, i, rows) => {
                                     const hl = isFocusLine(l);
                                     const k = `${po.id}|${l.rowId}`;
                                     const lineTotal = round3((l.stockQty || 0) + l.qty);
@@ -1105,40 +1128,43 @@ function PurchaseOrders({ user }) {
                                     const got = receivedOf(po, l.rowId);
                                     const over = round3(Math.max(got - l.qty, 0));
                                     return (
-                                      <tr key={l.rowId} data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
-                                        <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
-                                        <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
-                                        <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
-                                        <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
-                                        <td className={`${td}`}>
-                                          {editable ? (
-                                            <div className="flex items-center gap-1.5">
-                                              <input
-                                                type="number"
-                                                min={0}
-                                                step="any"
-                                                value={val}
-                                                onChange={(e) => setLineEdits((m) => ({ ...m, [k]: e.target.value }))}
-                                                aria-label={`Line total ${po.poNo} ${l.materialName}`}
-                                                className={`${cellInput} ${changed ? 'border-teal-700 bg-teal-50' : ''}`}
-                                              />
-                                              {changed ? (
-                                                <button type="button" onClick={() => saveLine(po, l)} disabled={savingLine === k} className={btnSmall}>
-                                                  {savingLine === k ? '…' : 'Save'}
-                                                </button>
-                                              ) : null}
-                                            </div>
-                                          ) : (
-                                            <span className="block text-right font-semibold">{fmtQty(lineTotal)}</span>
-                                          )}
-                                        </td>
-                                        <td className={`${td} text-right ${over > EPS ? 'font-semibold text-red-700' : ''}`} title={over > EPS ? `Over-delivery ${fmtQty(over)}` : undefined}>
-                                          {fmtQty(got)}
-                                          {over > EPS ? <span className="block text-[11px]">+{fmtQty(over)} over</span> : null}
-                                        </td>
-                                        <td className={`${td} text-right`}>{fmtMoney(l.unitPrice)}</td>
-                                        <td className={`${td} text-right`}>{fmtMoney((Number(l.unitPrice) || 0) * (Number(l.qty) || 0))}</td>
-                                      </tr>
+                                      <Fragment key={l.rowId}>
+                                        {gapRow(rows, i, view.list.length + 7)}
+                                        <tr data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
+                                          <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
+                                          <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
+                                          <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
+                                          <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
+                                          <td className={`${td}`}>
+                                            {editable ? (
+                                              <div className="flex items-center gap-1.5">
+                                                <input
+                                                  type="number"
+                                                  min={0}
+                                                  step="any"
+                                                  value={val}
+                                                  onChange={(e) => setLineEdits((m) => ({ ...m, [k]: e.target.value }))}
+                                                  aria-label={`Line total ${po.poNo} ${l.materialName}`}
+                                                  className={`${cellInput} ${changed ? 'border-teal-700 bg-teal-50' : ''}`}
+                                                />
+                                                {changed ? (
+                                                  <button type="button" onClick={() => saveLine(po, l)} disabled={savingLine === k} className={btnSmall}>
+                                                    {savingLine === k ? '…' : 'Save'}
+                                                  </button>
+                                                ) : null}
+                                              </div>
+                                            ) : (
+                                              <span className="block text-right font-semibold">{fmtQty(lineTotal)}</span>
+                                            )}
+                                          </td>
+                                          <td className={`${td} text-right ${over > EPS ? 'font-semibold text-red-700' : ''}`} title={over > EPS ? `Over-delivery ${fmtQty(over)}` : undefined}>
+                                            {fmtQty(got)}
+                                            {over > EPS ? <span className="block text-[11px]">+{fmtQty(over)} over</span> : null}
+                                          </td>
+                                          <td className={`${td} text-right`}>{fmtMoney(l.unitPrice)}</td>
+                                          <td className={`${td} text-right`}>{fmtMoney((Number(l.unitPrice) || 0) * (Number(l.qty) || 0))}</td>
+                                        </tr>
+                                      </Fragment>
                                     );
                                   })}
                                 </tbody>

@@ -2,7 +2,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2, Pencil, Save, Search, Trash2, X } from 'lucide-react';
 import AppShell, { API_URL } from '../../components/AppShell';
 
@@ -11,13 +11,14 @@ const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 const inputCls =
   'w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-teal-700 focus:ring-2 focus:ring-teal-700/25 disabled:bg-zinc-50 disabled:text-zinc-500';
 const btnSecondary = `rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 ${focus}`;
-const btnSmall = `rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 ${focus}`;
-const btnSmallDanger = `rounded-md border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60 ${focus}`;
+const btnIcon = `rounded border bg-white px-1 py-px disabled:opacity-60 ${focus}`;
 const btnPrimary = `rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-900 disabled:opacity-60 ${focus}`;
-const th = 'px-3 py-2.5 font-medium whitespace-nowrap';
-const td = 'px-3 py-2 align-top';
-const thead = 'sticky top-0 z-10 border-b border-zinc-300 bg-zinc-50 text-zinc-500';
+const th = 'border-b border-r border-zinc-300 bg-zinc-100 px-1.5 py-0.5 text-center font-semibold whitespace-nowrap';
+const td = 'h-[22px] max-w-[160px] overflow-hidden text-ellipsis whitespace-nowrap border-b border-r border-zinc-300 px-1.5 py-0.5 align-middle';
+const thead = 'sticky top-0 z-10 bg-zinc-50 text-zinc-500';
+const tableCls = 'w-full border-separate border-spacing-0 text-left text-[11px]';
 const labelCls = 'mb-0.5 block text-xs font-medium text-zinc-700';
+const cellInput = 'h-[19px] w-[80px] border border-zinc-300 bg-white px-1 text-right text-[11px] tabular-nums outline-none focus:border-teal-700';
 
 const API = `${API_URL}/api`;
 const EPS = 0.0005;
@@ -27,6 +28,28 @@ const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day:
 const toInput = (v) => (v ? String(v).slice(0, 10) : '');
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
+
+/* ---------- group rows by style + model + season ---------- */
+const styleKey = (r) => [r.styleNo, r.modelCode, r.season].map((v) => String(v || '').trim().toUpperCase()).join('|');
+const sortByStyle = (rows) => {
+  const m = new Map();
+  rows.forEach((r) => {
+    const k = styleKey(r);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(r);
+  });
+  return [...m.values()].flat();
+};
+// Blank row between two groups.
+const gapRow = (rows, i, span) =>
+  i > 0 && styleKey(rows[i - 1]) !== styleKey(rows[i]) ? (
+    <tr aria-hidden="true">
+      <td colSpan={span} className="h-3 border-b border-zinc-400 bg-white p-0" />
+    </tr>
+  ) : null;
+
+// Balance still to receive, or how much is over the PO qty.
+const receivable = (poQty, got) => (got > poQty + EPS ? `+${fmtQty(got - poQty)} over` : fmtQty(Math.max(round3(poQty - got), 0)));
 
 function Receiving({ user }) {
   const [pos, setPos] = useState([]);
@@ -45,7 +68,7 @@ function Receiving({ user }) {
   // history
   const [histQuery, setHistQuery] = useState('');
   const [showVoided, setShowVoided] = useState(false);
-  const [editing, setEditing] = useState(null); // { poId, receiptId, supplierInvoiceNo, inDate, qty, label }
+  const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const call = useCallback(
@@ -57,6 +80,7 @@ function Receiving({ user }) {
     },
     [user]
   );
+  const send = (url, method, body) => call(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
   const reload = useCallback(async () => {
     try {
@@ -85,8 +109,7 @@ function Receiving({ user }) {
 
   // In Date of a matched entry is the ATA of that entry (auto).
   useEffect(() => {
-    if (!matchedEntry) return;
-    const d = toInput(matchedEntry.ata || matchedEntry.inDate);
+    const d = toInput(matchedEntry?.ata || matchedEntry?.inDate);
     if (d) setInDate(d);
   }, [matchedEntry]);
 
@@ -116,15 +139,11 @@ function Receiving({ user }) {
     setSaving(true);
     setMessage(null);
     try {
-      await call('/receiving', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          poId: po.id,
-          supplierInvoiceNo: invoice.trim(),
-          inDate,
-          lines: entered.map((l) => ({ rowId: l.rowId, qty: Number(recv[l.rowId]) })),
-        }),
+      await send('/receiving', 'POST', {
+        poId: po.id,
+        supplierInvoiceNo: invoice.trim(),
+        inDate,
+        lines: entered.map((l) => ({ rowId: l.rowId, qty: Number(recv[l.rowId]) })),
       });
       setMessage({ type: 'ok', text: `${entered.length} receiving entr${entered.length === 1 ? 'y' : 'ies'} saved for ${po.poNo}, invoice ${invoice.trim()}.` });
       setRecv({});
@@ -141,15 +160,8 @@ function Receiving({ user }) {
     setBusy(true);
     setMessage(null);
     try {
-      await call(`/receiving/${editing.poId}/${editing.receiptId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          supplierInvoiceNo: editing.supplierInvoiceNo,
-          inDate: editing.inDate,
-          qty: Number(editing.qty),
-        }),
-      });
+      const { poId: id, receiptId, supplierInvoiceNo, inDate: date, qty } = editing;
+      await send(`/receiving/${id}/${receiptId}`, 'PATCH', { supplierInvoiceNo, inDate: date, qty: Number(qty) });
       setEditing(null);
       setMessage({ type: 'ok', text: 'Receiving entry updated. Totals and Order Tracking are recalculated.' });
       await reload();
@@ -165,7 +177,7 @@ function Receiving({ user }) {
     const reason = window.prompt('Reason (optional):', '') ?? '';
     setMessage(null);
     try {
-      await call(`/receiving/${r.poId}/${r.receiptId}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) });
+      await send(`/receiving/${r.poId}/${r.receiptId}`, 'DELETE', { reason });
       setMessage({ type: 'ok', text: 'Entry voided. It is excluded from the received total.' });
       await reload();
     } catch (err) {
@@ -175,10 +187,12 @@ function Receiving({ user }) {
 
   const shown = useMemo(() => {
     const t = histQuery.trim().toLowerCase();
-    return receipts.filter(
-      (r) =>
-        (showVoided || !r.voided) &&
-        (!t || [r.poNo, r.buyer, r.styleNo, r.modelCode, r.season, r.articleCode, r.materialName, r.supplierInvoiceNo].some((v) => (v || '').toLowerCase().includes(t)))
+    return sortByStyle(
+      receipts.filter(
+        (r) =>
+          (showVoided || !r.voided) &&
+          (!t || [r.poNo, r.buyer, r.styleNo, r.modelCode, r.season, r.articleCode, r.materialName, r.supplierInvoiceNo].some((v) => (v || '').toLowerCase().includes(t)))
+      )
     );
   }, [receipts, histQuery, showVoided]);
 
@@ -199,38 +213,30 @@ function Receiving({ user }) {
 
       {/* ---------- receive ---------- */}
       <form onSubmit={submit} noValidate className="mb-6 rounded-md border border-zinc-300 bg-white">
-        <div className="border-b border-zinc-200 px-4 py-2.5">
-          <h3 className="text-sm font-semibold">Receive material</h3>
-        </div>
+        <h3 className="border-b border-zinc-200 px-4 py-2.5 text-sm font-semibold">Receive material</h3>
         <div className="space-y-3 px-4 py-3">
           <div className="grid gap-3 md:grid-cols-3">
             <div className="relative">
               <label className={labelCls}>Purchase order<span className="text-red-700"> *</span></label>
-              <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
-                <input
-                  value={poQuery}
-                  onChange={(e) => setPoQuery(e.target.value)}
-                  disabled={loading}
-                  placeholder={po ? `${po.poNo} · ${po.customer} · ${po.supplier}` : loading ? 'Loading…' : 'Search PO no, supplier, style, article code'}
-                  aria-label="Search purchase order"
-                  className={`${inputCls} pl-9`}
-                />
-              </div>
+              <input
+                value={poQuery}
+                onChange={(e) => setPoQuery(e.target.value)}
+                disabled={loading}
+                placeholder={po ? `${po.poNo} · ${po.customer} · ${po.supplier}` : loading ? 'Loading…' : 'Search PO no, supplier, style, article code'}
+                aria-label="Search purchase order"
+                className={inputCls}
+              />
               {poQuery.trim() ? (
                 <ul className="absolute z-30 mt-1 w-full divide-y divide-zinc-200 rounded-md border border-zinc-300 bg-white shadow-sm">
-                  {poMatches.length === 0 ? (
-                    <li className="px-3 py-2 text-xs text-zinc-500">No active PO matches.</li>
-                  ) : (
-                    poMatches.map((p) => (
-                      <li key={p.id}>
-                        <button type="button" onClick={() => choosePo(p)} className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-zinc-50 ${focus}`}>
-                          <span className="font-semibold">{p.poNo}</span>
-                          <span className="truncate text-zinc-500">{p.customer} · {p.supplier}</span>
-                        </button>
-                      </li>
-                    ))
-                  )}
+                  {poMatches.length === 0 ? <li className="px-3 py-2 text-xs text-zinc-500">No active PO matches.</li> : null}
+                  {poMatches.map((p) => (
+                    <li key={p.id}>
+                      <button type="button" onClick={() => choosePo(p)} className={`flex w-full justify-between gap-3 px-3 py-1.5 text-left text-xs hover:bg-zinc-50 ${focus}`}>
+                        <span className="font-semibold">{p.poNo}</span>
+                        <span className="truncate text-zinc-500">{p.customer} · {p.supplier}</span>
+                      </button>
+                    </li>
+                  ))}
                 </ul>
               ) : null}
             </div>
@@ -250,49 +256,36 @@ function Receiving({ user }) {
                 <span className="font-semibold text-zinc-900">{po.poNo}</span> · Buyer {po.customer} · Supplier {po.supplier}. You may receive more than the PO qty; the extra shows in red.
               </p>
               <div className="overflow-auto rounded-md border border-zinc-300">
-                <table className="w-full min-w-[1000px] text-left text-[13px]">
+                <table className={`${tableCls} min-w-[900px]`}>
                   <thead className={thead}>
                     <tr>
-                      <th className={th}>Style</th>
-                      <th className={th}>Model</th>
-                      <th className={th}>Season</th>
-                      <th className={th}>Article code</th>
-                      <th className={th}>Material</th>
-                      <th className={th}>Unit</th>
-                      <th className={`${th} text-right`}>PO qty</th>
-                      <th className={`${th} text-right`}>Received so far</th>
-                      <th className={`${th} text-right`}>Receive now</th>
+                      {['Style', 'Model', 'Season', 'Article code', 'Material', 'Unit', 'PO qty', 'Received qty', 'Receivable qty', 'Receive now'].map((h) => (
+                        <th key={h} className={th}>{h}</th>
+                      ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-                    {po.lines.map((l) => {
+                  <tbody className="tabular-nums text-zinc-800">
+                    {sortByStyle(po.lines).map((l, i, rows) => {
                       const got = po.received[l.rowId] || 0;
-                      const now = Number(recv[l.rowId]) || 0;
-                      const over = round3(Math.max(got + now - l.qty, 0));
+                      const total = round3(got + (Number(recv[l.rowId]) || 0));
                       return (
-                        <tr key={l.rowId} className="hover:bg-zinc-50">
-                          <td className={`${td} font-semibold`}>{l.styleNo}</td>
-                          <td className={td}>{l.modelCode}</td>
-                          <td className={td}>{l.season}</td>
-                          <td className={td}>{l.articleCode || '—'}</td>
-                          <td className={td}>{l.materialName}</td>
-                          <td className={td}>{l.unit}</td>
-                          <td className={`${td} text-right`}>{fmtQty(l.qty)}</td>
-                          <td className={`${td} text-right ${got > l.qty + EPS ? 'font-semibold text-red-700' : ''}`}>{fmtQty(got)}</td>
-                          <td className={`${td} w-44`}>
-                            <input
-                              type="number"
-                              min={0}
-                              step="any"
-                              value={recv[l.rowId] ?? ''}
-                              onChange={(e) => setRecv((m) => ({ ...m, [l.rowId]: e.target.value }))}
-                              aria-label={`Receive now ${l.materialName}`}
-                              placeholder="0"
-                              className={`${inputCls} text-right tabular-nums ${over > EPS ? 'border-red-700 text-red-700' : ''}`}
-                            />
-                            {over > EPS ? <p className="mt-0.5 text-right text-[11px] font-semibold text-red-700">Over-delivery {fmtQty(over)}</p> : null}
-                          </td>
-                        </tr>
+                        <Fragment key={l.rowId}>
+                          {gapRow(rows, i, 10)}
+                          <tr className="hover:bg-zinc-50">
+                            <td className={`${td} font-semibold`}>{l.styleNo}</td>
+                            <td className={td}>{l.modelCode}</td>
+                            <td className={td}>{l.season}</td>
+                            <td className={td}>{l.articleCode || '—'}</td>
+                            <td className={td} title={l.materialName}>{l.materialName}</td>
+                            <td className={td}>{l.unit}</td>
+                            <td className={`${td} text-right`}>{fmtQty(l.qty)}</td>
+                            <td className={`${td} text-right`}>{fmtQty(got)}</td>
+                            <td className={`${td} text-right font-semibold ${total > l.qty + EPS ? 'text-red-700' : 'text-teal-800'}`}>{receivable(l.qty, total)}</td>
+                            <td className={td}>
+                              <input type="number" min={0} step="any" value={recv[l.rowId] ?? ''} onChange={(e) => setRecv((m) => ({ ...m, [l.rowId]: e.target.value }))} aria-label={`Receive now ${l.materialName}`} placeholder="0" className={cellInput} />
+                            </td>
+                          </tr>
+                        </Fragment>
                       );
                     })}
                   </tbody>
@@ -328,66 +321,52 @@ function Receiving({ user }) {
             </div>
           </div>
         </div>
-        <div className="overflow-auto">
-          <table className="w-full min-w-[2000px] text-left text-[13px]">
+        <div className="max-h-[65vh] overflow-auto">
+          <table className={`${tableCls} min-w-[1200px]`}>
             <thead className={thead}>
               <tr>
-                <th className={th}>PO no</th>
-                <th className={th}>Buyer</th>
-                <th className={th}>Style</th>
-                <th className={th}>Model</th>
-                <th className={th}>Season</th>
-                <th className={th}>Article code</th>
-                <th className={th}>Material</th>
-                <th className={th}>Supplier invoice</th>
-                <th className={th}>In date</th>
-                <th className={`${th} text-right`}>Received</th>
-                <th className={`${th} text-right`}>Over-delivery</th>
-                <th className={`${th} text-right`}>Total on PO line</th>
-                <th className={th}>Status</th>
-                <th className={th}>Actions</th>
+                {['PO no', 'Buyer', 'Style', 'Model', 'Season', 'Article code', 'Material', 'Supplier invoice', 'In date', 'PO qty', 'Received qty', 'Receivable qty', 'Status', 'Actions'].map((h) => (
+                  <th key={h} className={th}>{h}</th>
+                ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-              {loading ? (
-                <tr><td colSpan={14} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
-              ) : shown.length === 0 ? (
-                <tr><td colSpan={14} className="px-4 py-12 text-center text-sm text-zinc-500">No receiving entries yet.</td></tr>
+            <tbody className="tabular-nums text-zinc-800">
+              {loading || shown.length === 0 ? (
+                <tr><td colSpan={14} className="px-4 py-12 text-center text-sm text-zinc-500">{loading ? 'Loading…' : 'No receiving entries yet.'}</td></tr>
               ) : (
-                shown.map((r) => (
-                  <tr key={r.receiptId} className={`hover:bg-zinc-50 ${r.voided ? 'text-zinc-400 line-through' : ''}`} title={r.voided ? `Voided${r.voidReason ? `: ${r.voidReason}` : ''}` : undefined}>
-                    <td className={`${td} whitespace-nowrap font-semibold`}>{r.poNo}</td>
-                    <td className={td}>{r.buyer}</td>
-                    <td className={td}>{r.styleNo}</td>
-                    <td className={td}>{r.modelCode}</td>
-                    <td className={td}>{r.season}</td>
-                    <td className={td}>{r.articleCode}</td>
-                    <td className={td}>{r.materialName}</td>
-                    <td className={td}>{r.supplierInvoiceNo}</td>
-                    <td className={`${td} whitespace-nowrap`}>{fmtDate(r.inDate)}</td>
-                    <td className={`${td} text-right`}>{fmtQty(r.qty)} {r.unit}</td>
-                    <td className={`${td} text-right ${r.overQty > EPS ? 'font-semibold text-red-700' : ''}`}>{r.overQty > EPS ? `+${fmtQty(r.overQty)}` : '—'}</td>
-                    <td className={`${td} text-right ${r.voided ? '' : r.totalReceived > r.poQty + EPS ? 'font-semibold text-red-700' : ''}`}>
-                      {r.voided ? '—' : `${fmtQty(r.totalReceived)} / ${fmtQty(r.poQty)}`}
-                    </td>
-                    <td className={td}>
-                      <span className={`rounded-md border px-1.5 py-0.5 text-xs no-underline ${r.voided ? 'border-zinc-300 text-zinc-500' : 'border-teal-700 text-teal-800'}`}>{r.voided ? 'Voided' : 'Valid'}</span>
-                    </td>
-                    <td className={td}>
-                      {r.voided ? (
-                        <span className="text-zinc-400">—</span>
-                      ) : (
-                        <div className="flex gap-1.5">
-                          <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), label: `${r.poNo} · ${r.materialName}` })} className={btnSmall} aria-label={`Edit entry ${r.materialName}`}>
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          <button type="button" onClick={() => voidEntry(r)} className={btnSmallDanger} aria-label={`Void entry ${r.materialName}`}>
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
+                shown.map((r, i) => (
+                  <Fragment key={r.receiptId}>
+                    {gapRow(shown, i, 14)}
+                    <tr className={`hover:bg-zinc-50 ${r.voided ? 'text-zinc-400 line-through' : ''}`} title={r.voided ? `Voided${r.voidReason ? `: ${r.voidReason}` : ''}` : undefined}>
+                      <td className={`${td} font-semibold`}>{r.poNo}</td>
+                      <td className={td}>{r.buyer}</td>
+                      <td className={td}>{r.styleNo}</td>
+                      <td className={td}>{r.modelCode}</td>
+                      <td className={td}>{r.season}</td>
+                      <td className={td}>{r.articleCode}</td>
+                      <td className={td} title={r.materialName}>{r.materialName}</td>
+                      <td className={td}>{r.supplierInvoiceNo}</td>
+                      <td className={td}>{fmtDate(r.inDate)}</td>
+                      <td className={`${td} text-right`}>{fmtQty(r.poQty)}</td>
+                      <td className={`${td} text-right`}>{fmtQty(r.qty)} {r.unit}</td>
+                      <td className={`${td} text-right font-semibold ${!r.voided && r.totalReceived > r.poQty + EPS ? 'text-red-700' : ''}`}>
+                        {r.voided ? '—' : receivable(r.poQty, r.totalReceived)}
+                      </td>
+                      <td className={td}>{r.voided ? 'Voided' : 'Valid'}</td>
+                      <td className={td}>
+                        {r.voided ? '—' : (
+                          <div className="flex justify-center gap-1">
+                            <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), label: `${r.poNo} · ${r.materialName}` })} className={`${btnIcon} border-zinc-300 text-zinc-700`} aria-label={`Edit entry ${r.materialName}`}>
+                              <Pencil className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                            <button type="button" onClick={() => voidEntry(r)} className={`${btnIcon} border-red-300 text-red-700`} aria-label={`Void entry ${r.materialName}`}>
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  </Fragment>
                 ))
               )}
             </tbody>
