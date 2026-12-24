@@ -30,6 +30,7 @@ const COLS = [
   ['Material Color', 'materialColorName', 140],
   ['Size', 'size', 60],
   ['Qty', 'qty', 60],
+  ['Received Qty', 'received', 75],
   ['Unit', 'unit', 45],
   ['Supplier', 'supplier', 110],
   ['Country', 'countryOrigin', 75],
