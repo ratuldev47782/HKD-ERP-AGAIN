@@ -95,6 +95,7 @@ async function start() {
       ['r&d-Styles', 'DevelopmentStyles'],
       ['PurchaseOrders', 'DevelopmentPurchaseOrders'],
       ['MaterialStock', 'DevelopmentMaterialStock'],
+      ['DevelopmentMaterialRequisitions', 'CADSampleDevelopment'],
     ];
     for (const [from, to] of renames) {
       if (!names.includes(from)) continue;

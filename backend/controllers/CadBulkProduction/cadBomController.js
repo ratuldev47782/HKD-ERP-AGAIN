@@ -1,7 +1,7 @@
 /**
- * backend/controllers/CadController/cadController.js
+ * backend/controllers/CadBulkProduction/cadBomController.js
  *
- * CAD page: the BOMs that Sales sent with "CAD Proceed".
+ * CAD Bulk Production: the BOMs that Sales sent with "CAD Proceed".
  *
  * A BOM appears here automatically when its status becomes 'CAD'. The CAD team
  * enters the consumption (per piece) of every material. Then "Proceed to Sales"
@@ -13,12 +13,13 @@
  * Remaining Qty = Required Qty - Ordered Qty
  * None of these is stored; they are calculated when the data is read.
  *
+ * The collection (SalesStyle) and the API paths stay unchanged.
  * No role check: every signed-in user can work with these records.
  */
 
-const { SalesStyle, DevelopmentStyle } = require('../../models/model');
+const { SalesStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { round3, orderedByRow, norm } = require('../DevelopmentControllers/requirements');
+const { round3, orderedByRow } = require('../DevelopmentControllers/requirements');
 
 const toBom = (style, b, ordered = new Map()) => {
   const qty = Number(b.qty) || 0;
@@ -155,61 +156,4 @@ async function proceedToSales(req, res, next) {
   }
 }
 
-/** Escapes a user search value for a case-insensitive partial match. */
-const like = (value) => new RegExp(String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-
-/**
- * GET /api/cad/tackpacks?styleNo=&modelCode=&season=
- * The R&D styles that were sent to CAD. Each one carries its Tackpack file
- * information, embedded in the same R&D style document (no copy, no duplicate).
- */
-async function listCadTackpacks(req, res, next) {
-  try {
-    const filter = { 'cad.status': 'Sent' };
-    const styleNo = String(req.query.styleNo || '').trim();
-    const modelCode = String(req.query.modelCode || '').trim();
-    const season = String(req.query.season || '').trim();
-    if (styleNo) filter.styleNo = like(norm(styleNo));
-    if (modelCode) filter.modelCode = like(norm(modelCode));
-    if (season) filter.season = like(norm(season));
-
-    const styles = await DevelopmentStyle.find(filter).sort({ 'cad.sentAt': -1 }).lean();
-    const tackpacks = styles.map((s) => ({
-      styleId: String(s._id),
-      styleNo: s.styleNo,
-      modelCode: s.modelCode,
-      productDescription: s.description || '',
-      customer: s.customer,
-      brandName: s.brandName,
-      season: s.season,
-      colorName: s.colorName,
-      productType: s.productType,
-      orderQty: s.orderQty,
-      image: s.image || null,
-      tackpack: s.tackpack
-        ? {
-            fileName: s.tackpack.fileName,
-            path: s.tackpack.path,
-            size: s.tackpack.size,
-            uploadedAt: s.tackpack.uploadedAt,
-            uploadedBy: s.tackpack.uploadedBy || '',
-            version: s.tackpack.version || 1,
-          }
-        : null,
-      // A Tackpack uploaded after the Send to CAD is a change CAD must see.
-      tackpackChanged: Boolean(
-        s.tackpack && s.cad?.sentAt && new Date(s.tackpack.uploadedAt).getTime() > new Date(s.cad.sentAt).getTime()
-      ),
-      uploadStatus: s.tackpack ? 'Uploaded' : 'Missing',
-      cadStatus: s.cad?.status || 'Sent',
-      sentAt: s.cad?.sentAt || null,
-      sentBy: s.cad?.sentBy?.username || '',
-    }));
-
-    res.json({ tackpacks });
-  } catch (error) {
-    next(error);
-  }
-}
-
-module.exports = { listCadBoms, saveConsumption, proceedToSales, listCadTackpacks };
+module.exports = { listCadBoms, saveConsumption, proceedToSales };

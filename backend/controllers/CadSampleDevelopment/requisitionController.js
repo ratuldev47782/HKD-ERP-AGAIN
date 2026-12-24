@@ -1,7 +1,7 @@
 /**
- * backend/controllers/CadController/requisitionController.js
+ * backend/controllers/CadSampleDevelopment/requisitionController.js
  *
- * CAD Material Requisition + Development Store approval.
+ * CAD Sample Development: Material Requisition + Development Store approval.
  *
  * CAD creates a requisition for one style record (Buyer + Season + Style + Model).
  * Every item is an Article Code of that style's Development BOM:

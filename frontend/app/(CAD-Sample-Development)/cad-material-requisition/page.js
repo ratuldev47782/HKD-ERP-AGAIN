@@ -1,4 +1,4 @@
-// frontend/app/(CAD-Pages)/cad-material-requisition/page.js
+// frontend/app/(CAD-Sample-Development)/cad-material-requisition/page.js
 
 'use client';
 

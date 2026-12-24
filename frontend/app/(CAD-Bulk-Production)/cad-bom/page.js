@@ -1,4 +1,4 @@
-// frontend/app/(CAD-Pages)/cad-bom/page.js
+// frontend/app/(CAD-Bulk-Production)/cad-bom/page.js
 
 'use client';
 

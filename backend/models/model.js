@@ -19,7 +19,7 @@ BEFORE ADDING, MODIFYING, OR CREATING DATABASE COLLECTIONS.
 /**
  * backend/models/model.js: every Mongoose model of the project.
  * Collections: users, DevelopmentStyles, DevelopmentBOM, DevelopmentPurchaseOrders,
- * sales-Styles, DevelopmentMaterialStock.
+ * sales-Styles, DevelopmentMaterialStock, CADSampleDevelopment.
  * A style is identified by styleNo + modelCode + season. Calculated quantities are not stored.
  */
 const { Schema, model, models } = require('mongoose');
@@ -374,7 +374,7 @@ const materialStockSchema = new Schema(
 );
 materialStockSchema.index({ styleNo: 1, modelCode: 1, season: 1, articleCode: 1 }, { unique: true });
 
-/* ---------- CAD material requisitions ---------- */
+/* ---------- CAD Sample Development: material requisitions ---------- */
 const requisitionItemSchema = sub({
   articleCode: req(80),
   category: str(40),
@@ -437,7 +437,7 @@ const materialRequisitionSchema = new Schema(
     },
     history: { type: [requisitionEventSchema], default: [] },
   },
-  options('DevelopmentMaterialRequisitions', true)
+  options('CADSampleDevelopment', true)
 );
 
 module.exports = {

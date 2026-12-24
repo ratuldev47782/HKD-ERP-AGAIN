@@ -1,4 +1,4 @@
-// frontend/app/(CAD-Pages)/cad-tackpack/page.js
+// frontend/app/(CAD-Sample-Development)/cad-tackpack/page.js
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';

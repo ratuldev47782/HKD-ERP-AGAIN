@@ -18,9 +18,10 @@ const receivingController = require('../controllers/DevelopmentControllers/recei
 const trackingController = require('../controllers/DevelopmentControllers/trackingController');
 const salesStyleController = require('../controllers/SalesController/salesStyleController');
 const bookingBomController = require('../controllers/SalesController/bookingBomController');
-const cadController = require('../controllers/CadController/cadController');
-const cadStatusController = require('../controllers/CadController/cadStatusController');
-const requisitionController = require('../controllers/CadController/requisitionController');
+const cadBomController = require('../controllers/CadBulkProduction/cadBomController');
+const cadTackpackController = require('../controllers/CadSampleDevelopment/cadTackpackController');
+const cadStatusController = require('../controllers/CadSampleDevelopment/cadStatusController');
+const requisitionController = require('../controllers/CadSampleDevelopment/requisitionController');
 const bulkPo = require('../controllers/McControllers/bulkPoController');
 const bulkTracking = require('../controllers/McControllers/bulkTrackingController');
 const { authMiddleware, adminMiddleware } = require('../middleware/authMiddleware');
@@ -105,16 +106,17 @@ router.put('/sales/boms/:bomId', authMiddleware, bookingBomController.saveBom);
 router.patch('/sales/boms/:bomId/cad', authMiddleware, bookingBomController.sendBomToCad);
 router.delete('/sales/boms/:bomId', authMiddleware, bookingBomController.deleteBom);
 
-// ---- CAD ----
-router.get('/cad/boms', authMiddleware, cadController.listCadBoms);
-router.get('/cad/tackpacks', authMiddleware, cadController.listCadTackpacks);
-router.put('/cad/boms/:bomId', authMiddleware, cadController.saveConsumption);
-router.patch('/cad/boms/:bomId/proceed', authMiddleware, cadController.proceedToSales);
-// CAD status form, Techpack versions and notifications.
+// ---- CAD Bulk Production (BOMs that Sales sent with CAD Proceed) ----
+router.get('/cad/boms', authMiddleware, cadBomController.listCadBoms);
+router.put('/cad/boms/:bomId', authMiddleware, cadBomController.saveConsumption);
+router.patch('/cad/boms/:bomId/proceed', authMiddleware, cadBomController.proceedToSales);
+
+// ---- CAD Sample Development (Tackpack, status form, notifications) ----
+router.get('/cad/tackpacks', authMiddleware, cadTackpackController.listCadTackpacks);
 router.get('/cad/status', authMiddleware, cadStatusController.listCadStatus);
 router.put('/cad/status/:styleId', authMiddleware, cadStatusController.saveCadStatus);
 
-// ---- CAD: Material Requisitions (CAD creates, Development Store approves) ----
+// ---- CAD Sample Development: Material Requisitions (CAD creates, Development Store approves) ----
 router.get('/requisitions/options', authMiddleware, requisitionController.listOptions);
 router.get('/requisitions/materials', authMiddleware, requisitionController.getMaterials);
 router.get('/requisitions', authMiddleware, requisitionController.listRequisitions);

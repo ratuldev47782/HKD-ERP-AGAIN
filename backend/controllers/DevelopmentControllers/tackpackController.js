@@ -11,7 +11,7 @@ const crypto = require('crypto');
 
 const { DevelopmentStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { addVersion } = require('../CadController/cadStatusController');
+const { addVersion } = require('../CadSampleDevelopment/cadStatusController');
 
 const PUBLIC_DIR = path.join(__dirname, '../../../frontend/public/Tackpack');
 const TMP_DIR = path.join(__dirname, '../../tmp/tackpack');

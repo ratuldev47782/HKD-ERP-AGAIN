@@ -44,13 +44,17 @@ const GROUPS = [
     ],
   },
   {
-    id: 'cad',
-    title: 'CAD Pages',
+    id: 'cad-sample',
+    title: 'CAD Sample Development',
     links: [
       { href: '/cad-tackpack', label: 'CAD Tackpack', icon: FileText },
-      { href: '/cad-bom', label: 'CAD BOM', icon: Ruler },
       { href: '/cad-material-requisition', label: 'Material Requisition', icon: ClipboardList },
     ],
+  },
+  {
+    id: 'cad-bulk',
+    title: 'CAD Bulk Production',
+    links: [{ href: '/cad-bom', label: 'CAD BOM', icon: Ruler }],
   },
 ];
 const ADMIN_LINKS = [{ href: '/users', label: 'Manage users', icon: Users }];
