@@ -4,11 +4,22 @@ const { EPS, norm, round3, calcRequired } = require('../DevelopmentControllers/r
 
 const CHOICES = {
   tackpackStatus: ['Uploaded', 'New Tackpack Upload'],
-  patternStatus: ['Pending', 'Partially OK', 'OK'],
-  bomStatus: ['Pending', 'OK'],
+  patternStatus: ['Ok', 'Not Ok'],
+  tackpackDiscrepancy: ['Ok', 'Not Ok'],
 };
-const DATES = ['tackpackDate', 'patternDate', 'bomDate', 'materialDate', 'devRequestDate', 'sampleDate', 'actualDate'];
+const DATES = ['tackpackDate', 'patternDate', 'materialDate', 'actualDate'];
 const EDITABLE = [...Object.keys(CHOICES), ...DATES, 'remark'];
+
+// Development request opens when the pattern status is Ok. Sample status is OK when a sample was submitted.
+function autoFields(work) {
+  let opened = false;
+  if (work.patternStatus === 'Ok' && !work.devRequestDate) {
+    work.devRequestDate = work.patternDate || day(new Date());
+    opened = true;
+  }
+  work.sampleStatus = work.actualDate ? 'OK' : 'Pending';
+  return opened;
+}
 
 // Stored on the DevelopmentStyles document (cadWork + techpackVersions): no extra collection.
 const day = (d) => new Date(d).toISOString().slice(0, 10);
@@ -75,6 +86,7 @@ async function listCadStatus(req, res, next) {
         log(s, 'System', 'Materials no longer complete');
       }
       if (!work.sampleDate && s.submissionDate) work.sampleDate = day(s.submissionDate);
+      if (autoFields(work)) log(s, 'System', `Development request opened: ${work.devRequestDate}`);
       if (s.isModified()) await s.save({ validateModifiedOnly: true });
       const { cadWork, techpackVersions, ...style } = s.toObject();
       records.push({ style: { ...style, id: String(s._id) }, status: { ...cadWork, versions: techpackVersions } });
@@ -101,6 +113,14 @@ async function saveCadStatus(req, res, next) {
         log(style, req.currentUser.username, `${k}: ${work[k] || 'empty'} → ${v || 'empty'}`);
         work[k] = v;
       }
+    }
+    // Sample submission date always comes from the R&D style list submission date.
+    const submission = style.submissionDate ? day(style.submissionDate) : '';
+    const opened = autoFields(work);
+    if (opened) log(style, req.currentUser.username, `Development request opened: ${work.devRequestDate}`);
+    if (work.sampleDate !== submission) {
+      work.sampleDate = submission;
+      log(style, req.currentUser.username, `Sample submission date: ${submission || 'empty'}`);
     }
     // Only the version the user actually saw is marked as read.
     work.seenVersion = Math.max(work.seenVersion, Number(req.body.seenVersion) || 1);

@@ -212,9 +212,10 @@ async function loadTrackingBom(bomId) {
 
 /* ---------- PO number, customer/supplier/season/material lists ---------- */
 
-async function nextPoNo() {
+// Bulk purchase orders use PO-BLK, bulk stock bookings use STK-BLK.
+async function nextPoNo(type = 'PO-BLK') {
   const d = new Date();
-  const prefix = `BPO-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
+  const prefix = `${type}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
   const last = await DevelopmentPurchaseOrder.findOne({ poNo: new RegExp(`^${prefix}`) }).sort({ poNo: -1 }).select('poNo').lean();
   const n = last ? Number(last.poNo.slice(prefix.length)) + 1 : 1;
   return `${prefix}${String(n).padStart(4, '0')}`;
@@ -343,7 +344,7 @@ async function createPo(req, res, next) {
     const by = whoIs(req.currentUser);
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const poNo = await nextPoNo();
+      const poNo = await nextPoNo(stockOnly ? 'STK-BLK' : 'PO-BLK');
       const reservations = [];
       try {
         const lines = [];

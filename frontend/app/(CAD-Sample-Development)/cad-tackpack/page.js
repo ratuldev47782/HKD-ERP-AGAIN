@@ -10,24 +10,34 @@ const cell = 'border-b border-r border-zinc-300 px-1.5 py-0.5 whitespace-nowrap'
 const head = `${cell} sticky top-0 z-10 bg-zinc-100 text-center font-semibold`;
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : '—');
 
-// [status key or null, date key, label, options]
+const OK_OPTIONS = ['Ok', 'Not Ok'];
+const sampleStatusOf = (st) => (st.actualDate ? 'OK' : 'Pending');
+
+// Editor fields. Status fields are editable, auto dates are read-only.
 const FIELDS = [
-  ['tackpackStatus', 'tackpackDate', 'Tackpack', ['Uploaded', 'New Tackpack Upload']],
-  ['patternStatus', 'patternDate', 'Pattern', ['Pending', 'Partially OK', 'OK']],
-  ['bomStatus', 'bomDate', 'BOM', ['Pending', 'OK']],
-  [null, 'materialDate', 'Material in-house'],
-  [null, 'devRequestDate', 'Development request'],
-  [null, 'sampleDate', 'Sample submission (planned)'],
-  [null, 'actualDate', 'Actual submission'],
+  { statusKey: 'tackpackStatus', dateKey: 'tackpackDate', label: 'Tackpack', options: ['Uploaded', 'New Tackpack Upload'] },
+  { dateKey: 'patternDate', label: 'Pattern Queries Date' },
+  { statusKey: 'patternStatus', label: 'Pattern status', options: OK_OPTIONS },
+  { statusKey: 'tackpackDiscrepancy', label: 'Tackpack discrepancy', options: OK_OPTIONS },
+  { dateKey: 'materialDate', label: 'Material in-house', readOnly: true },
+  { dateKey: 'devRequestDate', label: 'Development request (auto when pattern status is Ok)', readOnly: true },
+  { dateKey: 'sampleDate', label: 'Sample submission date (auto from R&D style list)', readOnly: true },
+  { dateKey: 'actualDate', label: 'Actual submitted date' },
+  { autoKey: 'sampleStatus', label: 'Sample status (auto)', value: sampleStatusOf },
 ];
 
-const HEADERS = ['Model', 'Season', 'Brand', 'Color', 'Developer', 'HKD developer', 'Sample type', 'Description', 'Tackpack', 'TP date', 'File', 'Pattern', 'Pattern date', 'BOM', 'BOM date', 'Material in-house', 'Dev request', 'Sample planned', 'Actual submit', 'Remark'];
+const HEADERS = ['Model', 'Season', 'Brand', 'Color', 'Developer', 'HKD developer', 'Sample type', 'Description', 'Tackpack', 'TP date', 'File', 'Pattern Queries Date', 'Pattern Status', 'Tackpack Discrepancy', 'Material in-house', 'Development Request', 'Sample Submission Date', 'Actual Submitted (Date)', 'Sample Status', 'Remark'];
 
 const latestOf = (s) => Math.max(0, ...s.versions.map((v) => v.version));
 const noticesOf = (s) => [
   latestOf(s) > s.seenVersion ? `New Techpack Updated with V-${latestOf(s)}` : null,
   s.materialReadyAt && !s.materialSeen ? 'All Materials Are Now In-house. You Can Proceed with CAD Activities.' : null,
 ].filter(Boolean);
+
+const badgeCls = (v) => (v === 'Ok' || v === 'OK'
+  ? 'rounded border border-teal-700 bg-teal-50 px-1.5 text-[11px] text-teal-800'
+  : 'rounded border border-red-700 bg-red-50 px-1.5 text-[11px] text-red-700');
+const Badge = ({ v }) => (v ? <span className={badgeCls(v)}>{v}</span> : '—');
 
 function Editor({ record: { style, status }, call, onSaved }) {
   const [form, setForm] = useState({});
@@ -80,17 +90,25 @@ function Editor({ record: { style, status }, call, onSaved }) {
       </div>
 
       <div className="grid gap-3 md:grid-cols-4">
-        {FIELDS.map(([statusKey, dateKey, label, options]) => (
-          <fieldset key={dateKey} className="space-y-1">
-            <legend className="mb-1 text-xs font-medium">{label}</legend>
-            {statusKey ? (
-              <select aria-label={`${label} status`} value={value(statusKey)} onChange={set(statusKey)} className={inputCls}>
-                {options.map((o) => <option key={o}>{o}</option>)}
-              </select>
-            ) : null}
-            <input type="date" aria-label={`${label} date`} value={value(dateKey)} onChange={set(dateKey)} readOnly={dateKey === 'materialDate'} className={inputCls} />
-          </fieldset>
-        ))}
+        {FIELDS.map(({ statusKey, dateKey, autoKey, label, options, readOnly, value: autoValue }) => {
+          const key = statusKey || dateKey || autoKey;
+          const current = autoKey ? autoValue(status) : value(key);
+          const opts = options && current && !options.includes(current) ? [current, ...options] : options || [];
+          return (
+            <fieldset key={key} className="space-y-1">
+              <legend className="mb-1 text-xs font-medium">{label}</legend>
+              {options ? (
+                <select aria-label={`${label} status`} value={current} onChange={set(statusKey)} className={inputCls}>
+                  {opts.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
+                </select>
+              ) : null}
+              {dateKey ? (
+                <input type="date" aria-label={`${label} date`} value={current} onChange={set(dateKey)} readOnly={readOnly} className={inputCls} />
+              ) : null}
+              {autoKey ? <p className="text-[13px] font-medium">{current}</p> : null}
+            </fieldset>
+          );
+        })}
       </div>
 
       <label className="block text-xs font-medium">Remark
@@ -153,7 +171,7 @@ function CadTackpack({ user }) {
 
   return (
     <div className="text-[13px] text-zinc-900">
-      <h2 className="mb-3 text-2xl font-semibold">CAD Tackpack List</h2>
+      <h2 className="mb-3 text-2xl font-semibold">CAD Sample Progress</h2>
 
       {notices.length ? (
         <ul role="status" className="mb-3 max-h-24 overflow-auto rounded-md border border-l-4 border-zinc-300 border-l-amber-600 bg-white text-xs">
@@ -189,10 +207,14 @@ function CadTackpack({ user }) {
                 !latest ? 'No file' : isNew ? <b key="n" className="text-amber-700">New V-{latest}</b> : st.tackpackStatus,
                 fmt(st.tackpackDate),
                 file ? <a key="f" href={`${API_URL}${file.path}`} target="_blank" rel="noreferrer" className="text-teal-800 underline">V-{latest}</a> : '—',
-                st.patternStatus, fmt(st.patternDate),
-                st.bomStatus, fmt(st.bomDate),
+                fmt(st.patternDate),
+                <Badge key="ps" v={st.patternStatus} />,
+                <Badge key="td" v={st.tackpackDiscrepancy} />,
                 st.materialReadyAt || st.materialDate ? fmt(st.materialReadyAt || st.materialDate) : 'Pending',
-                fmt(st.devRequestDate), fmt(st.sampleDate), fmt(st.actualDate),
+                fmt(st.devRequestDate),
+                fmt(s.submissionDate || st.sampleDate),
+                fmt(st.actualDate),
+                <Badge key="ss" v={sampleStatusOf(st)} />,
                 <div key="r" title={st.remark} className="max-w-[180px] truncate">{st.remark}</div>,
               ];
               return (

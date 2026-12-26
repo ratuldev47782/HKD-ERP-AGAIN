@@ -83,9 +83,11 @@ const cadSyncSchema = sub({
 const text = (def = '') => ({ type: String, default: def });
 const cadWorkSchema = sub({
   tackpackStatus: text('Uploaded'), tackpackDate: text(),
-  patternStatus: text('Pending'), patternDate: text(),
+  patternStatus: text(''), patternDate: text(),
+  tackpackDiscrepancy: text(''),
   bomStatus: text('Pending'), bomDate: text(),
   materialDate: text(), devRequestDate: text(), sampleDate: text(), actualDate: text(),
+  sampleStatus: text(''),
   remark: text(),
   seenVersion: { type: Number, default: 1 },
   materialReadyAt: date(),

@@ -49,7 +49,7 @@ const GROUPS = [
     id: 'cad-sample',
     title: 'CAD Sample Development',
     links: [
-      { href: '/cad-tackpack', label: 'CAD Tackpack', icon: FileText },
+      { href: '/cad-tackpack', label: 'Sample Progress', icon: FileText },
       { href: '/cad-material-requisition', label: 'Material Requisition', icon: ClipboardList },
     ],
   },
