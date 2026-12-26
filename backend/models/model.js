@@ -303,6 +303,7 @@ const salesBomRowSchema = sub({
   unitPrice: num({ min: 0 }),
   consumption: num({ min: 0 }),
   wastage: num({ min: 0, max: 100 }),
+  track: { type: trackSchema, default: undefined },
 });
 const salesBomSchema = new Schema(
   {
@@ -374,6 +375,21 @@ const materialStockSchema = new Schema(
   options('DevelopmentMaterialStock', true)
 );
 materialStockSchema.index({ styleNo: 1, modelCode: 1, season: 1, articleCode: 1 }, { unique: true });
+
+/* ---------- MC Bulk material stock (Bulk Material Receiving Store) ---------- */
+const bulkMaterialStockSchema = new Schema(
+  {
+    styleNo: req(60, UP),
+    modelCode: req(60, UP),
+    season: req(60, UP),
+    articleCode: req(80, UP),
+    receivedQty: num({ min: 0 }),
+    reservedQty: num({ min: 0 }),
+    ledger: { type: [stockLedgerSchema], default: [] },
+  },
+  options('BulkMaterialStock', true)
+);
+bulkMaterialStockSchema.index({ styleNo: 1, modelCode: 1, season: 1, articleCode: 1 }, { unique: true });
 
 /* ---------- CAD Sample Development: material requisitions ---------- */
 const requisitionItemSchema = sub({
@@ -447,6 +463,7 @@ module.exports = {
   DevelopmentBom: models.DevelopmentBom || model('DevelopmentBom', developmentBomSchema),
   DevelopmentPurchaseOrder: models.DevelopmentPurchaseOrder || model('DevelopmentPurchaseOrder', purchaseOrderSchema),
   DevelopmentMaterialStock: models.DevelopmentMaterialStock || model('DevelopmentMaterialStock', materialStockSchema),
+  BulkMaterialStock: models.BulkMaterialStock || model('BulkMaterialStock', bulkMaterialStockSchema),
   MaterialRequisition: models.MaterialRequisition || model('MaterialRequisition', materialRequisitionSchema),
   SalesStyle: models.SalesStyle || model('SalesStyle', salesStyleSchema),
   SHIPPING_TERMS,

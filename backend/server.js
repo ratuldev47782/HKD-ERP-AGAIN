@@ -202,6 +202,14 @@ async function start() {
     console.error('[stock] start sync failed:', e.message);
   }
 
+  // Bulk stock is synced from valid bulk receiving entries (Bulk purchase orders).
+  try {
+    const bulkStockController = require('./controllers/McControllers/bulkStockController');
+    await bulkStockController.syncStockFromReceipts().catch((e) => console.error('[bulk stock] sync failed:', e.message));
+  } catch (e) {
+    console.error('[bulk stock] start sync failed:', e.message);
+  }
+
   const server = app.listen(PORT, () => {
     console.log(`API running on http://localhost:${PORT}`);
     console.log(`Allowing frontend origin ${FRONTEND_URL}`);

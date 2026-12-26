@@ -1,249 +1,241 @@
 /**
- * backend/controllers/DevelopmentControllers/trackingController.js
+ * backend/controllers/McControllers/bulkTrackingController.js
  *
- * Development Order Tracking: the full BOM of one style record with its purchase
- * orders and shipments (like the SS27 Material Excel sheet).
- *
- * Data lives in existing collections only (no new collection):
- *   - material rows + stockQty        -> DevelopmentBOM.rows
- *   - PO lines (ordered qty, price)   -> PurchaseOrders.lines
- *   - shipments                       -> PurchaseOrders.shipments (embedded)
- *
- * A shipment belongs to ONE active PO (the "Invoice No" dropdown picks that PO).
- * Its `lines` hold the qty received per BOM rowId, so the shipment columns of the
- * tracking sheet (Shipment 1, 2, 3 ...) are simply the shipments of the POs of this BOM.
- * A shipment may carry materials of several styles of the same PO; each BOM page
- * only shows and edits the rows of its own BOM and leaves the other rows untouched.
- *
- * Rules (checked again here, never trusted from the browser):
- *   - total received of a PO line (all its shipments) can never be more than the PO qty
- *   - a shipment can only carry materials that are on its PO
- *   - ATD <= ETA, ATD <= In Date
- *
- * Any signed-in user can add or edit shipments (store / purchasing staff are not always the PO owner).
+ * MC Order Tracking (Bulk): every material of every Bulk style of a season.
+ * Same rules as Development Order Tracking:
+ *   'stock' - quantity booked from bulk stock on an active Bulk PO (line.stockQty)
+ *   'po'    - quantity bought on an active Bulk PO (line.qty)
+ *   'bom'   - material still waiting for a Bulk PO
+ * Received quantity and stock come only from the Bulk Material Receiving Store
+ * (valid, not voided receipts on the Bulk PO). Logistics fields can be updated
+ * by any signed-in user at any time.
  */
 
-const crypto = require('crypto');
-const { loadBoms, loadTrackingBom } = require('./bulkPoController');
-const { DevelopmentPurchaseOrder, SHIP_TYPES } = require('../../models/model');
+const { SalesStyle, DevelopmentPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { EPS, norm, round3, keyOf, bomNoOf, ensureRowIds, withCalcs } = require('../DevelopmentControllers/requirements');
+const { EPS, norm, round3, calcRequiredExact } = require('../DevelopmentControllers/requirements');
 
-const toDateOrNull = (v, label) => {
-  if (!v) return null;
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) throw new HttpError(400, `${label} is invalid.`);
-  return d;
-};
+const TEXT = ['responsible', 'easySampleOrder', 'labDipStatus', 'awb', 'parcelWeight', 'dataSheet', 'remarks'];
+const DATES = ['etd', 'eta', 'atd', 'ata'];
+const ON_RECEIPT = ['etd', 'eta', 'atd', 'ata', 'awb', 'labDipStatus'];
+const LAB_DIP = ['', 'Validated', 'Not Validated', 'N/A', 'Pending'];
 
-function readKey(source) {
-  const styleNo = norm(source.styleNo);
-  const modelCode = norm(source.modelCode);
-  const season = norm(source.season);
-  if (!styleNo || !modelCode || !season) throw new HttpError(400, 'Style no, model code and season are required.');
-  return { styleNo, modelCode, season };
+const day = (v) => (v ? new Date(v).toISOString().slice(0, 10) : '');
+const plain = (v) => (v?.toObject ? v.toObject() : v || {});
+
+/** The editable cells of one sheet row. A receipt value wins over the saved note. */
+function cells(t, { receipt, po, received = 0, owner }) {
+  const r = receipt || {};
+  return {
+    responsible: t.responsible || owner || '',
+    easySampleOrder: t.easySampleOrder || '',
+    labDipStatus: r.labDipStatus || t.labDipStatus || '',
+    etd: day(r.etd || t.etd || po?.etd),
+    eta: day(r.eta || t.eta || po?.deliveryDate),
+    awb: r.awb || t.awb || '',
+    parcelWeight: t.parcelWeight || '',
+    atd: day(r.atd || t.atd),
+    ata: day(r.ata || (received > 0 ? r.inDate : null) || t.ata),
+    dataSheet: t.dataSheet || '',
+    remarks: t.remarks || '',
+  };
 }
 
-/** Every BOM, for the search box: style, model, season, BOM no, buyer, color. */
-async function listTrackingBoms(req, res, next) {
+const latestReceipt = (po, rowId) =>
+  (po.receipts || [])
+    .filter((r) => !r.voided && r.rowId === rowId)
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))
+    .pop();
+
+/** Season / style / model choices for the filters. */
+async function listTrackingOptions(req, res, next) {
   try {
-    res.json({ boms: (await loadBoms()).map(({ bomRows, ...g }) => ({ ...g, rowCount: bomRows.length })) });
+    const records = await SalesStyle.find({ 'boms.0': { $exists: true } })
+      .select('season styleNo modelCode -_id')
+      .lean();
+    res.json({ records });
   } catch (error) {
     next(error);
   }
 }
 
+/** GET /bulk/tracking?season=&styleNo=&modelCode=   (season required, the others optional) */
 async function getTracking(req, res, next) {
   try {
-    const { bom, style } = await loadTrackingBom(req.query.bomId);
+    const season = norm(req.query.season);
+    if (!season) throw new HttpError(400, 'Select a season.');
+    const filter = { season, 'boms.0': { $exists: true } };
+    if (req.query.styleNo) filter.styleNo = norm(req.query.styleNo);
+    if (req.query.modelCode) filter.modelCode = norm(req.query.modelCode);
 
-    const rowIds = bom.rows.map((r) => r.rowId);
-    const idSet = new Set(rowIds);
+    const styles = await SalesStyle.find(filter).sort({ styleNo: 1, modelCode: 1 });
+    // Make sure every BOM row has a stable rowId (older rows may not have one yet).
+    let changed = false;
+    styles.forEach((s) =>
+      s.boms.forEach((b) =>
+        b.rows.forEach((r) => {
+          if (!r.rowId) {
+            r.rowId = require('crypto').randomUUID();
+            changed = true;
+          }
+        })
+      )
+    );
+    if (changed) for (const s of styles) await s.save();
 
-    const pos = await DevelopmentPurchaseOrder.find({ status: 'Active', 'lines.rowId': { $in: rowIds } }).sort({ createdAt: 1 }).lean();
+    const docs = styles.map((s) => s.toObject());
+    const rowIds = docs.flatMap((s) => s.boms.flatMap((b) => b.rows.map((r) => r.rowId)));
+    const pos = rowIds.length
+      ? await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active', 'lines.rowId': { $in: rowIds } })
+          .sort({ createdAt: 1 })
+          .lean()
+      : [];
 
-    const posByRow = new Map();
-    const poList = [];
-    const shipments = [];
-    for (const po of pos) {
-      const poId = String(po._id);
-      poList.push({ poId, poNo: po.poNo, supplier: po.supplier, shippingTerm: po.shippingTerm || '', paymentTerms: po.paymentTerms || '' });
+    const linesOf = new Map();
+    pos.forEach((po) =>
+      po.lines.forEach((line) => {
+        if (!linesOf.has(line.rowId)) linesOf.set(line.rowId, []);
+        linesOf.get(line.rowId).push({ po, line });
+      })
+    );
 
-      for (const l of po.lines) {
-        if (!idSet.has(l.rowId)) continue;
-        const list = posByRow.get(l.rowId) || [];
-        list.push({ poId, poNo: po.poNo, qty: l.qty, unitPrice: l.unitPrice || 0, etd: po.etd || null, eta: po.deliveryDate || null, piNo: po.piNo || '' });
-        posByRow.set(l.rowId, list);
-      }
+    const rows = [];
+    for (const style of docs) {
+      for (const b of style.boms || []) {
+        for (const m of b.rows || []) {
+          const base = {
+            rowId: m.rowId,
+            brand: style.brandName || '',
+            styleNo: style.styleNo,
+            gmtColor: [style.modelCode, style.colorName].filter(Boolean).join(' - '),
+            modelCode: style.modelCode,
+            season: style.season,
+            materialName: m.materialName,
+            materialModelCode: m.materialModelCode || '',
+            materialDescription: m.materialDescription || '',
+            articleCode: m.articleCode || '',
+            materialColorName: m.materialColorName || '',
+            size: m.size || '',
+            unit: m.unit,
+            supplier: m.supplier || '',
+            countryOrigin: m.countryOrigin || '',
+          };
+          const shared = plain(m.track);
+          const lines = linesOf.get(m.rowId) || [];
+          let covered = 0;
 
-      for (const s of po.shipments || []) {
-        const all = s.lines || [];
-        const mine = all.filter((l) => idSet.has(l.rowId));
-        // A shipment that only carries other styles' materials is not part of this BOM.
-        if (all.length && !mine.length) continue;
-        const other = all.filter((l) => !idSet.has(l.rowId));
-        shipments.push({
-          poId,
-          poNo: po.poNo,
-          shipmentId: s.shipmentId,
-          shipType: s.shipType || '',
-          port: s.port || '',
-          blNo: s.blNo || '',
-          pkg: s.pkg || '',
-          atd: s.atd || null,
-          eta: s.eta || null,
-          inDate: s.inDate || null,
-          invoiceNo: s.invoiceNo || '',
-          createdAt: s.createdAt || po.createdAt,
-          qtys: Object.fromEntries(mine.map((l) => [l.rowId, l.qty])),
-          otherQty: round3(other.reduce((n, l) => n + l.qty, 0)),
-        });
+          for (const { po, line } of lines) {
+            const poId = String(po._id);
+            const owner = po.registeredBy?.username;
+            covered = round3(covered + (line.stockQty || 0) + line.qty);
+            if (line.stockQty > EPS) {
+              rows.push({
+                ...base,
+                ...cells({ ...shared, ...plain(line.stockTrack) }, { owner }),
+                key: `stock|${poId}|${m.rowId}`,
+                kind: 'stock',
+                poId,
+                qty: line.stockQty,
+                poNo: '0',
+                bookedOn: po.poNo,
+                poDate: '',
+                inHouse: 'Stock',
+              });
+            }
+            if (line.qty > EPS) {
+              const received = round3((po.receipts || []).reduce((n, r) => (r.rowId === m.rowId && !r.voided ? n + r.qty : n), 0));
+              const c = cells({ ...shared, ...plain(line.track) }, { owner, po, received, receipt: latestReceipt(po, m.rowId) });
+              let inHouse = c.ata ? 'Inhouse' : '';
+              if (received > 0) inHouse = received + EPS >= line.qty ? 'Inhouse' : 'Partial';
+              rows.push({ ...base, ...c, key: `po|${poId}|${m.rowId}`, kind: 'po', poId, qty: line.qty, received, poNo: po.poNo, poDate: day(po.orderDate), inHouse });
+            }
+          }
+
+          const remaining = round3(calcRequiredExact(m, b.qty) - covered);
+          if (!lines.length || remaining > EPS) {
+            rows.push({
+              ...base,
+              ...cells(shared, { owner: b.registeredBy?.username || style.registeredBy?.username }),
+              key: `bom||${m.rowId}`,
+              kind: 'bom',
+              poId: '',
+              qty: remaining > EPS ? remaining : '',
+              poNo: '',
+              poDate: '',
+              inHouse: 'PO Pending',
+            });
+          }
+        }
       }
     }
-    shipments.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-    shipments.forEach((s, i) => {
-      s.no = i + 1;
-    });
-
-    const rows = bom.rows.map((r) => ({
-      rowId: r.rowId,
-      category: r.category,
-      materialName: r.materialName,
-      materialModelCode: r.materialModelCode || '',
-      materialDescription: r.materialDescription || '',
-      articleCode: r.articleCode || '',
-      materialColorName: r.materialColorName || '',
-      cuttableWidth: r.cuttableWidth || '',
-      size: r.size || '',
-      unit: r.unit,
-      supplier: r.supplier || '',
-      consumption: r.consumption || 0,
-      wastage: r.wastage || 0,
-      requiredQty: r.requiredQty,
-      stockQty: r.stockQty,
-      needQty: r.needQty,
-      orderedQty: r.orderedQty,
-      remainingQty: r.remainingQty,
-      pos: posByRow.get(r.rowId) || [],
-    }));
-
-    res.json({
-      bom: {
-        bomNo: bom.bomNo,
-        styleNo: bom.styleNo,
-        modelCode: bom.modelCode,
-        season: bom.season,
-        orderQty: bom.orderQty,
-        customer: style?.customer || '',
-        brandName: style?.brandName || '',
-        colorName: style?.colorName || '',
-        image: style?.image || null,
-      },
-      rows,
-      pos: poList,
-      shipments,
-    });
+    res.json({ rows });
   } catch (error) {
     next(error);
   }
 }
 
-/**
- * Create or update one shipment of a PO.
- * body: { poId, shipmentId?, shipType, port, blNo, pkg, atd, eta, inDate, invoiceNo,
- *         lines: [{ rowId, qty }] }
- * `lines` lists the BOM rows the browser shows; qty 0 removes the row from the shipment,
- * rows that are not listed (other styles of the same PO) are kept as they are.
- */
-async function saveShipment(req, res, next) {
+function readChanges(changes = {}) {
+  const out = {};
+  for (const k of TEXT) {
+    if (changes[k] !== undefined) out[k] = String(changes[k] || '').trim().slice(0, k === 'remarks' ? 500 : 120);
+  }
+  for (const k of DATES) {
+    if (changes[k] === undefined) continue;
+    const d = changes[k] ? new Date(changes[k]) : null;
+    if (d && Number.isNaN(d.getTime())) throw new HttpError(400, `${k.toUpperCase()} is invalid.`);
+    out[k] = d;
+  }
+  if (out.labDipStatus !== undefined && !LAB_DIP.includes(out.labDipStatus)) throw new HttpError(400, 'Select a valid Lab Dip Status.');
+  return out;
+}
+
+/** PUT /bulk/tracking/row   body: { kind, poId, rowId, changes } */
+async function saveTrackingRow(req, res, next) {
   try {
-    const { poId } = req.body;
-    if (!poId || !DevelopmentPurchaseOrder.base.isValidObjectId(poId)) throw new HttpError(400, 'Select the purchase order of this shipment.');
-    const po = await DevelopmentPurchaseOrder.findById(poId);
-    if (!po) throw new HttpError(404, 'Purchase order not found.');
-    if (po.status !== 'Active') throw new HttpError(409, 'A cancelled PO cannot have shipments.');
+    const { kind, poId, rowId } = req.body;
+    const patch = readChanges(req.body.changes);
+    const now = new Date();
+    const by = { userId: req.currentUser._id, username: req.currentUser.username };
 
-    const shipType = String(req.body.shipType || '').trim();
-    if (shipType && !SHIP_TYPES.includes(shipType)) throw new HttpError(400, 'Select a valid shipment type.');
-    const atd = toDateOrNull(req.body.atd, 'ATD');
-    const eta = toDateOrNull(req.body.eta, 'ETA');
-    const inDate = toDateOrNull(req.body.inDate, 'In Date');
-    if (atd && eta && eta < atd) throw new HttpError(400, 'ETA cannot be before the ATD.');
-    if (atd && inDate && inDate < atd) throw new HttpError(400, 'In Date cannot be before the ATD.');
-
-    const shipmentId = String(req.body.shipmentId || '').trim();
-    const existing = shipmentId ? po.shipments.find((s) => s.shipmentId === shipmentId) : null;
-    if (shipmentId && !existing) throw new HttpError(404, 'Shipment not found.');
-
-    // Start from the saved lines, then apply what the browser sent.
-    const lineMap = new Map((existing?.lines || []).map((l) => [l.rowId, l.qty]));
-    if (req.body.lines !== undefined && !Array.isArray(req.body.lines)) throw new HttpError(400, 'Invalid shipment lines.');
-    for (const l of req.body.lines || []) {
-      const qty = round3(Number(l.qty) || 0);
-      if (qty < 0) throw new HttpError(400, 'Shipment quantity cannot be negative.');
-      if (!po.lines.some((x) => x.rowId === l.rowId)) throw new HttpError(400, 'A material of this shipment is not on the selected PO.');
-      if (qty > 0) lineMap.set(l.rowId, qty);
-      else lineMap.delete(l.rowId);
+    let doc;
+    let target;
+    let field = 'track';
+    if (kind === 'bom') {
+      doc = await SalesStyle.findOne({ 'boms.rows.rowId': rowId });
+      target = doc?.boms.flatMap((b) => b.rows).find((r) => r.rowId === rowId);
+    } else if (kind === 'po' || kind === 'stock') {
+      if (!DevelopmentPurchaseOrder.base.isValidObjectId(poId)) throw new HttpError(404, 'Purchase order not found.');
+      doc = await DevelopmentPurchaseOrder.findById(poId);
+      if (doc && doc.orderType !== 'Bulk') throw new HttpError(404, 'Purchase order not found.');
+      if (doc && doc.status !== 'Active') throw new HttpError(409, 'A cancelled PO cannot be updated.');
+      target = doc?.lines.find((l) => l.rowId === rowId);
+      if (kind === 'stock') field = 'stockTrack';
     }
+    if (!target) throw new HttpError(404, 'This row no longer exists. Reload the page.');
 
-    // Total received per PO line can never be more than the PO qty.
-    for (const [rowId, qty] of lineMap) {
-      const poLine = po.lines.find((x) => x.rowId === rowId);
-      const others = po.shipments
-        .filter((s) => s.shipmentId !== shipmentId)
-        .reduce((n, s) => n + ((s.lines || []).find((x) => x.rowId === rowId)?.qty || 0), 0);
-      if (round3(others + qty) > poLine.qty + EPS) {
-        throw new HttpError(
-          400,
-          `${poLine.styleNo} / ${poLine.materialName}: shipped ${round3(others + qty)} is more than the PO qty ${poLine.qty} (${round3(others)} already on other shipments).`
-        );
+    target.set(field, { ...plain(target[field]), ...patch, updatedAt: now, updatedBy: by.username });
+
+    // Keep the Bulk Material Receiving Store showing the same dates / AWB / lab dip.
+    const receipt = kind === 'po' ? latestReceipt(doc, rowId) : null;
+    if (receipt) {
+      const shared = ON_RECEIPT.filter((k) => patch[k] !== undefined);
+      shared.forEach((k) => {
+        receipt[k] = patch[k];
+      });
+      if (patch.ata) receipt.inDate = patch.ata;
+      if (shared.length) {
+        receipt.updatedAt = now;
+        receipt.updatedBy = by;
+        receipt.history.push({ at: now, by: by.username, action: 'Edited', qty: receipt.qty, supplierInvoiceNo: receipt.supplierInvoiceNo, inDate: receipt.inDate });
       }
     }
 
-    const data = {
-      shipType,
-      port: String(req.body.port || '').trim(),
-      blNo: String(req.body.blNo || '').trim(),
-      pkg: String(req.body.pkg || '').trim(),
-      atd,
-      eta,
-      inDate,
-      invoiceNo: String(req.body.invoiceNo || '').trim(),
-      lines: [...lineMap].map(([rowId, qty]) => ({ rowId, qty })),
-      updatedAt: new Date(),
-      updatedBy: { userId: req.currentUser._id, username: req.currentUser.username }, // never trusted from the browser
-    };
-
-    let id = shipmentId;
-    if (existing) {
-      existing.set(data);
-    } else {
-      id = crypto.randomUUID();
-      po.shipments.push({ shipmentId: id, createdAt: new Date(), ...data });
-    }
-    await po.save();
-    res.json({ ok: true, shipmentId: id });
+    await doc.save();
+    res.json({ ok: true });
   } catch (error) {
     if (error.name === 'ValidationError') return next(new HttpError(400, Object.values(error.errors)[0].message));
     next(error);
   }
 }
 
-/** Deletes a shipment. Its received quantities are removed from every BOM. */
-async function deleteShipment(req, res, next) {
-  try {
-    const { poId, shipmentId } = req.params;
-    if (!DevelopmentPurchaseOrder.base.isValidObjectId(poId)) throw new HttpError(404, 'Purchase order not found.');
-    const po = await DevelopmentPurchaseOrder.findById(poId);
-    if (!po) throw new HttpError(404, 'Purchase order not found.');
-    const idx = po.shipments.findIndex((s) => s.shipmentId === shipmentId);
-    if (idx < 0) throw new HttpError(404, 'Shipment not found.');
-    po.shipments.splice(idx, 1);
-    await po.save();
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
-}
-
-module.exports = { listTrackingBoms, getTracking, saveShipment, deleteShipment };
+module.exports = { listTrackingOptions, getTracking, saveTrackingRow };

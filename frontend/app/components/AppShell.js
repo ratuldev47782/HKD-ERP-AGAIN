@@ -40,6 +40,7 @@ const GROUPS = [
     title: 'MC Pages',
     links: [
       { href: '/mc-purchase-order', label: 'MC Purchase Orders', icon: ShoppingBag },
+      { href: '/mc-material-receiving-store', label: 'MC Material Receiving Store', icon: PackageCheck },
       { href: '/mc-order-tracking', label: 'MC Order Tracking', icon: Truck },
     ],
   },

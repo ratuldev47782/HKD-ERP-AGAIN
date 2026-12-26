@@ -23,6 +23,7 @@ const cadTackpackController = require('../controllers/CadSampleDevelopment/cadTa
 const cadStatusController = require('../controllers/CadSampleDevelopment/cadStatusController');
 const requisitionController = require('../controllers/CadSampleDevelopment/requisitionController');
 const bulkPo = require('../controllers/McControllers/bulkPoController');
+const bulkReceiving = require('../controllers/McControllers/bulkReceivingController');
 const bulkTracking = require('../controllers/McControllers/bulkTrackingController');
 const { authMiddleware, adminMiddleware } = require('../middleware/authMiddleware');
 
@@ -132,13 +133,18 @@ router.get('/bulk/po/seasons', authMiddleware, bulkPo.listSeasons);
 router.get('/bulk/po/materials', authMiddleware, bulkPo.listMaterials);
 router.get('/bulk/po', authMiddleware, bulkPo.listPos);
 router.post('/bulk/po', authMiddleware, bulkPo.createPo);
-router.post('/bulk/po/stock', authMiddleware, bulkPo.saveStock);
 router.patch('/bulk/po/:id/line', authMiddleware, bulkPo.updatePoLine);
 router.patch('/bulk/po/:id/cancel', authMiddleware, bulkPo.cancelPo);
 router.delete('/bulk/po/:id', authMiddleware, bulkPo.deletePo);
-router.get('/bulk/tracking/boms', authMiddleware, bulkTracking.listTrackingBoms);
+
+// ---- MC: Bulk Material Receiving Store ----
+router.get('/bulk/receiving/pos', authMiddleware, bulkReceiving.listReceivablePos);
+router.get('/bulk/receiving', authMiddleware, bulkReceiving.listReceipts);
+router.post('/bulk/receiving', authMiddleware, bulkReceiving.createReceipts);
+router.patch('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.updateReceipt);
+router.delete('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.voidReceipt);
+router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking', authMiddleware, bulkTracking.getTracking);
-router.put('/bulk/tracking/shipment', authMiddleware, bulkTracking.saveShipment);
-router.delete('/bulk/tracking/shipment/:poId/:shipmentId', authMiddleware, bulkTracking.deleteShipment);
+router.put('/bulk/tracking/row', authMiddleware, bulkTracking.saveTrackingRow);
 
 module.exports = router;
