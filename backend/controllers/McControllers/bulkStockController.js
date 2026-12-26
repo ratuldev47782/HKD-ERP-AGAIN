@@ -17,7 +17,7 @@
  */
 
 const crypto = require('crypto');
-const { BulkMaterialStock, DevelopmentPurchaseOrder } = require('../../models/model');
+const { BulkMaterialStock, DevelopmentPurchaseOrder, SalesStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3, norm } = require('../DevelopmentControllers/requirements');
 
@@ -263,6 +263,314 @@ async function unreserve(sources, ctx, note) {
   }
 }
 
+/* ---------- HTTP: Bulk Stock Management (bulk data only, separate from Development) ---------- */
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const styleKeyOf = (k) => `${norm(k.styleNo)}|${norm(k.modelCode)}|${norm(k.season)}`;
+
+/** Free bulk stock of one stock document (same rule as the Bulk PO pool). */
+const freeOf = (doc, poTotals) => {
+  const left = Math.max(leftOf(doc), 0);
+  if (!left) return 0;
+  return round3(Math.max(left - committedReceivedOf(poTotals, poolKeyOf(doc)), 0));
+};
+
+/** GET /bulk/stock/records?styleNo=&modelCode=&season= — bulk stock per style, model and season. */
+async function listStockRecords(req, res, next) {
+  try {
+    await syncStockFromReceipts();
+    const rx = (v) => new RegExp(escapeRe(String(v || '').trim()), 'i');
+    const filter = { 'boms.0': { $exists: true } };
+    if (req.query.styleNo) filter.styleNo = rx(req.query.styleNo);
+    if (req.query.modelCode) filter.modelCode = rx(req.query.modelCode);
+    if (req.query.season) filter.season = rx(req.query.season);
+
+    const styles = await SalesStyle.find(filter).sort({ styleNo: 1, modelCode: 1, season: 1 }).limit(500).lean();
+    const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)))];
+    const docs = styleNos.length
+      ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } }).select('-ledger').lean()
+      : [];
+    const poTotals = await activePoTotals();
+
+    const records = styles.map((s) => {
+      const myKey = styleKeyOf(s);
+      const myDocs = docs.filter((d) => styleKeyOf(d) === myKey);
+      const rows = (s.boms || []).flatMap((b) => b.rows || []);
+      const articles = [...new Set(rows.map((r) => norm(r.articleCode)).filter(Boolean))];
+      let receivedQty = 0;
+      let reservedQty = 0;
+      let availableQty = 0;
+      for (const a of articles) {
+        const d = myDocs.find((x) => norm(x.articleCode) === a);
+        if (!d) continue;
+        receivedQty += d.receivedQty || 0;
+        reservedQty += d.reservedQty || 0;
+        availableQty += freeOf(d, poTotals);
+      }
+      return {
+        bomNo: s.boms?.[0]?.bomNo || '',
+        styleNo: s.styleNo,
+        modelCode: s.modelCode,
+        season: s.season,
+        materialCount: rows.length,
+        receivedQty: round3(receivedQty),
+        reservedQty: round3(reservedQty),
+        availableQty: round3(availableQty),
+      };
+    });
+    res.json({ records });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /bulk/stock/materials?styleNo=&modelCode=&season= — all bulk material of one style record. */
+async function listStockMaterials(req, res, next) {
+  try {
+    const styleNo = norm(req.query.styleNo);
+    const modelCode = norm(req.query.modelCode);
+    const season = norm(req.query.season);
+    if (!styleNo || !modelCode || !season) throw new HttpError(400, 'Style no, model and season are required.');
+
+    await syncStockFromReceipts();
+    const style = await SalesStyle.findOne({ styleNo, modelCode, season }).lean();
+    if (!style || !(style.boms || []).length) throw new HttpError(404, 'No style record found for this style no, model and season.');
+    const docs = await BulkMaterialStock.find({ styleNo, modelCode, season }).select('-ledger').lean();
+    const docOf = (a) => docs.find((d) => norm(d.articleCode) === norm(a)) || null;
+    const poTotals = await activePoTotals();
+
+    const pos = await DevelopmentPurchaseOrder.find({
+      orderType: 'Bulk',
+      status: 'Active',
+      'lines.styleNo': styleNo,
+      'lines.modelCode': modelCode,
+      'lines.season': season,
+    })
+      .select(
+        'poNo supplier orderDate lines.rowId lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts.rowId receipts.qty receipts.voided'
+      )
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const poByArticle = new Map();
+    const poOf = (a) => {
+      const code = norm(a);
+      if (!poByArticle.has(code)) poByArticle.set(code, { poQty: 0, poReceivedQty: 0, remainingToReceiveQty: 0, previousPos: [] });
+      return poByArticle.get(code);
+    };
+    for (const po of pos) {
+      const receivedByRow = new Map();
+      for (const r of po.receipts || []) {
+        if (r.voided || !(Number(r.qty) > 0)) continue;
+        receivedByRow.set(r.rowId, round3((receivedByRow.get(r.rowId) || 0) + Number(r.qty)));
+      }
+      for (const l of po.lines || []) {
+        if (!norm(l.articleCode)) continue;
+        if (norm(l.styleNo) !== styleNo || norm(l.modelCode) !== modelCode || norm(l.season) !== season) continue;
+        if (!(round3(l.qty) > EPS)) continue;
+        const qty = round3(l.qty);
+        const got = receivedByRow.get(l.rowId) || 0;
+        const remaining = round3(Math.max(qty - got, 0));
+        const bucket = poOf(l.articleCode);
+        bucket.poQty = round3(bucket.poQty + qty);
+        bucket.poReceivedQty = round3(bucket.poReceivedQty + got);
+        bucket.remainingToReceiveQty = round3(bucket.remainingToReceiveQty + remaining);
+        bucket.previousPos.push({
+          poId: String(po._id),
+          poNo: po.poNo,
+          orderDate: po.orderDate || null,
+          supplier: po.supplier || '',
+          styleNo: l.styleNo,
+          modelCode: l.modelCode,
+          season: l.season,
+          articleCode: l.articleCode,
+          materialName: l.materialName || '',
+          unit: l.unit || '',
+          qty,
+          receivedQty: got,
+          remainingQty: remaining,
+          overQty: round3(Math.max(got - qty, 0)),
+        });
+      }
+    }
+    for (const bucket of poByArticle.values()) bucket.previousPos.sort((a, b) => String(a.poNo).localeCompare(String(b.poNo)));
+
+    const rows = (style.boms || []).flatMap((b) => b.rows || []);
+    const materials = rows.map((r) => {
+      const d = norm(r.articleCode) ? docOf(r.articleCode) : null;
+      const po = norm(r.articleCode) ? poOf(r.articleCode) : { poQty: 0, poReceivedQty: 0, remainingToReceiveQty: 0, previousPos: [] };
+      return {
+        rowId: r.rowId,
+        category: r.category,
+        materialName: r.materialName,
+        articleCode: r.articleCode || '',
+        unit: r.unit,
+        receivedQty: round3(d?.receivedQty || 0),
+        reservedQty: round3(d?.reservedQty || 0),
+        availableQty: d ? freeOf(d, poTotals) : 0,
+        poQty: po.poQty,
+        poReceivedQty: po.poReceivedQty,
+        remainingToReceiveQty: po.remainingToReceiveQty,
+        previousPos: po.previousPos,
+      };
+    });
+
+    const articles = [...new Set(rows.map((r) => norm(r.articleCode)).filter(Boolean))];
+    let receivedQty = 0;
+    let reservedQty = 0;
+    let availableQty = 0;
+    let poQty = 0;
+    let poReceivedQty = 0;
+    let remainingToReceiveQty = 0;
+    for (const a of articles) {
+      const d = docOf(a);
+      const po = poOf(a);
+      poQty = round3(poQty + po.poQty);
+      poReceivedQty = round3(poReceivedQty + po.poReceivedQty);
+      remainingToReceiveQty = round3(remainingToReceiveQty + po.remainingToReceiveQty);
+      if (!d) continue;
+      receivedQty += d.receivedQty || 0;
+      reservedQty += d.reservedQty || 0;
+      availableQty += freeOf(d, poTotals);
+    }
+
+    res.json({
+      bomNo: style.boms?.[0]?.bomNo || '',
+      styleNo: style.styleNo,
+      modelCode: style.modelCode,
+      season: style.season,
+      materials,
+      totals: {
+        receivedQty: round3(receivedQty),
+        reservedQty: round3(reservedQty),
+        availableQty: round3(availableQty),
+        poQty: round3(poQty),
+        poReceivedQty: round3(poReceivedQty),
+        remainingToReceiveQty: round3(remainingToReceiveQty),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /bulk/stock/by-article — bulk stock grouped by article code (one row per PO + style + model + season + article). */
+async function listStockByArticle(req, res, next) {
+  try {
+    await syncStockFromReceipts();
+    const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active' })
+      .select(
+        'poNo supplier orderDate status lines.rowId lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts.rowId receipts.styleNo receipts.modelCode receipts.season receipts.articleCode receipts.qty receipts.voided'
+      )
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const rows = [];
+    const rowByKey = new Map();
+    const receivedByPool = new Map();
+    const poQtyByPool = new Map();
+
+    for (const po of pos) {
+      const receivedByRow = new Map();
+      for (const r of po.receipts || []) {
+        if (r.voided || !(Number(r.qty) > 0)) continue;
+        receivedByRow.set(r.rowId, round3((receivedByRow.get(r.rowId) || 0) + Number(r.qty)));
+        if (norm(r.articleCode)) {
+          const pk = poolKeyOf(r);
+          receivedByPool.set(pk, round3((receivedByPool.get(pk) || 0) + Number(r.qty)));
+        }
+      }
+      for (const l of po.lines || []) {
+        if (!norm(l.articleCode)) continue;
+        if (!(round3(l.qty) > EPS)) continue;
+        const qty = round3(l.qty);
+        const got = receivedByRow.get(l.rowId) || 0;
+        const remaining = round3(Math.max(qty - got, 0));
+        const pk = poolKeyOf(l);
+        poQtyByPool.set(pk, round3((poQtyByPool.get(pk) || 0) + qty));
+        const key = `${po._id}|${pk}`;
+        let row = rowByKey.get(key);
+        if (!row) {
+          row = {
+            key,
+            poolKey: pk,
+            articleCode: l.articleCode,
+            styleNo: l.styleNo,
+            modelCode: l.modelCode,
+            season: l.season,
+            poId: String(po._id),
+            poNo: po.poNo,
+            orderDate: po.orderDate || null,
+            supplier: po.supplier || '',
+            poQty: 0,
+            receivedQty: 0,
+            remainingQty: 0,
+            overQty: 0,
+            availableStock: 0,
+          };
+          rowByKey.set(key, row);
+          rows.push(row);
+        }
+        row.poQty = round3(row.poQty + qty);
+        row.receivedQty = round3(row.receivedQty + got);
+        row.remainingQty = round3(row.remainingQty + remaining);
+        row.overQty = round3(row.overQty + Math.max(got - qty, 0));
+      }
+    }
+
+    const docs = await BulkMaterialStock.find({ styleNo: { $exists: true, $ne: '' }, articleCode: { $exists: true, $ne: '' } })
+      .select('-ledger')
+      .lean();
+    const availableByPool = new Map();
+    const docByPool = new Map();
+    for (const d of docs) {
+      if (!norm(d.articleCode)) continue;
+      const pk = poolKeyOf(d);
+      if (!docByPool.has(pk)) docByPool.set(pk, d);
+      const committed = Math.min(poQtyByPool.get(pk) || 0, receivedByPool.get(pk) || 0);
+      const available = round3(Math.max(leftOf(d) - committed, 0));
+      if (available > EPS) availableByPool.set(pk, round3((availableByPool.get(pk) || 0) + available));
+    }
+
+    const poolsWithRows = new Set(rows.map((r) => r.poolKey));
+    for (const [pk, d] of docByPool) {
+      const available = availableByPool.get(pk) || 0;
+      if (!poolsWithRows.has(pk) && available > EPS) {
+        rows.push({
+          key: `stock|${pk}`,
+          poolKey: pk,
+          articleCode: d.articleCode,
+          styleNo: d.styleNo,
+          modelCode: d.modelCode,
+          season: d.season,
+          poId: '',
+          poNo: '',
+          orderDate: null,
+          supplier: '',
+          poQty: 0,
+          receivedQty: 0,
+          remainingQty: 0,
+          overQty: 0,
+          availableStock: 0,
+        });
+      }
+    }
+
+    for (const row of rows) row.availableStock = availableByPool.get(row.poolKey) || 0;
+    rows.sort(
+      (a, b) =>
+        String(a.articleCode).localeCompare(String(b.articleCode)) ||
+        String(a.styleNo).localeCompare(String(b.styleNo)) ||
+        String(a.modelCode).localeCompare(String(b.modelCode)) ||
+        String(a.season).localeCompare(String(b.season)) ||
+        String(a.poNo).localeCompare(String(b.poNo))
+    );
+    res.json({ rows });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   whoIs,
   poolKeyOf,
@@ -273,4 +581,7 @@ module.exports = {
   summary,
   reserve,
   unreserve,
+  listStockRecords,
+  listStockMaterials,
+  listStockByArticle,
 };

@@ -41,6 +41,7 @@ const GROUPS = [
     links: [
       { href: '/mc-purchase-order', label: 'MC Purchase Orders', icon: ShoppingBag },
       { href: '/mc-material-receiving-store', label: 'MC Material Receiving Store', icon: PackageCheck },
+      { href: '/mc-stock-management', label: 'MC Stock Management', icon: Boxes },
       { href: '/mc-order-tracking', label: 'MC Order Tracking', icon: Truck },
     ],
   },
