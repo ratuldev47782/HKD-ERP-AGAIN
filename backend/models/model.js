@@ -341,6 +341,7 @@ const salesStyleSchema = new Schema(
     supplyMethodOther: str(80),
     sizes: { type: [sizeSchema], default: [] },
     image: { type: String, default: null },
+    seasonCompletedAt: date(), // bulk season end for this style + model + season (not per BOM)
     boms: { type: [salesBomSchema], default: [] },
     bulkStock: { type: Map, of: Number, default: {} },
   },
@@ -385,6 +386,7 @@ const bulkMaterialStockSchema = new Schema(
     articleCode: req(80, UP),
     receivedQty: num({ min: 0 }),
     reservedQty: num({ min: 0 }),
+    releasedUsedQty: num({ min: 0 }), // reserved by POs of any season after the season is ended (free stock)
     ledger: { type: [stockLedgerSchema], default: [] },
   },
   options('BulkMaterialStock', true)

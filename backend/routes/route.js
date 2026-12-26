@@ -149,6 +149,7 @@ router.delete('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.
 router.get('/bulk/stock/records', authMiddleware, bulkStock.listStockRecords);
 router.get('/bulk/stock/materials', authMiddleware, bulkStock.listStockMaterials);
 router.get('/bulk/stock/by-article', authMiddleware, bulkStock.listStockByArticle);
+router.post('/bulk/stock/complete-season', authMiddleware, bulkStock.completeSeason);
 router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking', authMiddleware, bulkTracking.getTracking);
 router.put('/bulk/tracking/row', authMiddleware, bulkTracking.saveTrackingRow);
