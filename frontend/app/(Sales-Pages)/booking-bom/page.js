@@ -357,7 +357,7 @@ function BookingBom({ user }) {
   const isFirstBom = Boolean(style && bom && style.boms.length > 0 && style.boms[0].bomId === bom.bomId);
   const consumptionEditable = Boolean(canEdit && !isFirstBom);
 
-  // Required Qty = Consumption x BOM qty x (1 + Wastage % / 100). Updates while typing.
+  const isDup = (row) => Boolean(row.articleCode?.trim()) && rows.some((x) => x !== row && x.articleCode?.trim().toLowerCase() === row.articleCode.trim().toLowerCase());
   const requiredOf = (row) => round3((Number(row.consumption) || 0) * bomQty * (1 + (Number(row.wastage) || 0) / 100));
   const totalPrice = useMemo(() => rows.reduce((n, r) => n + priceOf(r, bomQty), 0), [rows, bomQty]);
   const autoValue = (key) => (key === 'styleNo' ? style?.styleNo : style?.modelCode) || '';
@@ -550,8 +550,8 @@ function BookingBom({ user }) {
         if (missing) return `${cat} row ${n + 1}: ${missing.label} is required.`;
         const w = Number(list[n].wastage);
         if (Number.isNaN(w) || w < 0 || w > 100) return `${cat} row ${n + 1}: Wastage % must be between 0 and 100.`;
-        const p = Number(list[n].unitPrice);
-        if (Number.isNaN(p) || p < 0) return `${cat} row ${n + 1}: Unit price cannot be negative.`;
+        if (isDup(list[n])) return `${cat} row ${n + 1}: Article Code "${list[n].articleCode}" is already used in another row.`;
+        if (!(Number(list[n].unitPrice) >= 0)) return `${cat} row ${n + 1}: Unit price cannot be negative.`;
       }
     }
     return null;
@@ -594,7 +594,7 @@ function BookingBom({ user }) {
   /* ---------- CAD Proceed ---------- */
   const sendToCad = async () => {
     if (!bom || !confirmDiscard()) return;
-    if (!rows.length) return setMessage({ type: 'error', text: 'Add at least one material before you send the BOM to CAD.' });
+    if (!rows.length || rows.some(isDup)) return setMessage({ type: 'error', text: rows.length ? 'Remove the duplicate Article Codes before you send the BOM to CAD.' : 'Add at least one material before you send the BOM to CAD.' });
     setBusy(true);
     setMessage(null);
     try {
@@ -943,7 +943,7 @@ function BookingBom({ user }) {
                   <span className={`rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${STATUS_CLS[bom.status]}`}>{statusLabel(bom.status)}</span> ·{' '}
                   <span className="tabular-nums">{rows.length}</span> rows · total{' '}
                   <span className="font-semibold tabular-nums text-teal-800">{fmtMoney(totalPrice)}</span>
-                  {dirty ? ' · unsaved changes' : ''}
+                  {rows.some(isDup) ? <b className="text-red-700"> · Duplicate Article Code (red cells)</b> : dirty ? ' · unsaved changes' : ''}
                   {!canEdit ? ' · view only, with CAD' : ' · Enter/↑↓ move, Ctrl+Z undo, drag the corner square to fill, paste from Excel works'}
                 </p>
                 {canEdit ? (
@@ -1094,7 +1094,7 @@ function BookingBom({ user }) {
                                         onFocus: () => setAct(`${ci}-${r}-${k}`),
                                         // supplier and unit are frozen once the material is on a PO
                                         disabled: !canEdit || (locked && (c.key === 'supplier' || c.key === 'unit')),
-                                        className: `${cell} ${num ? 'text-right tabular-nums' : ''}`,
+                                        className: `${cell} ${num ? 'text-right tabular-nums' : ''} ${c.key === 'articleCode' && isDup(row) ? '!bg-red-100 !text-red-700' : ''}`,
                                       };
                                       return (
                                         <td key={c.key} className={`${td} relative`}>
