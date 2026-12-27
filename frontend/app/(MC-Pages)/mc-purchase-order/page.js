@@ -51,24 +51,46 @@ const moveRow = (e) => {
   list[list.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1)]?.focus();
 };
 
-/* ---------- group rows by style + model + season ---------- */
-const styleKey = (r) => [r.styleNo, r.modelCode, r.season].map((v) => String(v || '').trim().toUpperCase()).join('|');
-const sortByStyle = (rows) => {
-  const m = new Map();
-  rows.forEach((r) => {
-    const k = styleKey(r);
-    if (!m.has(k)) m.set(k, []);
-    m.get(k).push(r);
+/* ---------- group rows by style + model + season + BOM ---------- */
+const clean = (v) => String(v || '').trim().toUpperCase();
+const styleKey = (r) => [r.styleNo, r.modelCode, r.season].map(clean).join('|');
+const bomKey = (r) => styleKey(r) + '|' + clean(r.bomId || r.bomNo);
+
+// Same style stays together; inside it, each BOM stays together.
+const sortByGroup = (rows, get = (r) => r) => {
+  const styles = new Map();
+  rows.forEach((x) => {
+    const s = styleKey(get(x));
+    const b = bomKey(get(x));
+    if (!styles.has(s)) styles.set(s, new Map());
+    const boms = styles.get(s);
+    if (!boms.has(b)) boms.set(b, []);
+    boms.get(b).push(x);
   });
-  return [...m.values()].flat();
+  return [...styles.values()].flatMap((boms) => [...boms.values()].flat());
 };
-// Blank row between two groups.
-const gapRow = (rows, i, span) =>
-  i > 0 && styleKey(rows[i - 1]) !== styleKey(rows[i]) ? (
-    <tr aria-hidden="true">
-      <td colSpan={span} className="h-3 border-b border-zinc-400 bg-white p-0" />
-    </tr>
-  ) : null;
+
+// Gap + title row before every new style/model/season/BOM group.
+const gapRow = (rows, i, span) => {
+  const r = rows[i];
+  if (i > 0 && bomKey(rows[i - 1]) === bomKey(r)) return null;
+  return (
+    <>
+      {i > 0 ? (
+        <tr aria-hidden="true">
+          <td colSpan={span} className="h-4 border-b border-zinc-400 bg-white p-0" />
+        </tr>
+      ) : null}
+      <tr>
+        <td colSpan={span} className="border-b border-zinc-300 bg-teal-50 py-1 text-[11px] font-semibold text-teal-900">
+          <span className="sticky left-2 inline-block px-2">
+            {[r.bomNo, r.styleNo && 'Style ' + r.styleNo, r.modelCode && 'Model ' + r.modelCode, r.season].filter(Boolean).join('  ·  ')}
+          </span>
+        </td>
+      </tr>
+    </>
+  );
+};
 
 /* ---------- every BOM field, shown the same way in the form and in expanded POs ---------- */
 const MAT_COLS = [
@@ -544,7 +566,13 @@ function PurchaseOrders({ user }) {
   };
 
   const lines = useMemo(
-    () => groups.filter((g) => picked[groupKey(g)]).flatMap((g) => g.items.map((it) => ({ g, it, row: { ...it, bomNo: g.bomNo, styleNo: g.styleNo, modelCode: g.modelCode, season: g.season } }))),
+    () =>
+      sortByGroup(
+        groups
+          .filter((g) => picked[groupKey(g)])
+          .flatMap((g) => g.items.map((it) => ({ g, it, row: { ...it, bomId: g.bomId, bomNo: g.bomNo, styleNo: g.styleNo, modelCode: g.modelCode, season: g.season } }))),
+        (l) => l.row
+      ),
     [groups, picked]
   );
   const formRows = lines.map((l) => l.row);
@@ -1197,7 +1225,7 @@ function PurchaseOrders({ user }) {
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-                                    {sortByStyle(po.lines).map((l, i, rows) => {
+                                    {sortByGroup(po.lines).map((l, i, rows) => {
                                       const hl = isFocusLine(l);
                                       const k = `${po.id}|${l.rowId}`;
                                       const lineTotal = round3((l.stockQty || 0) + l.qty);
