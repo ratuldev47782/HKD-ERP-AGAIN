@@ -43,6 +43,14 @@ const eq = (a, b) => String(a || '').trim().toUpperCase() === String(b || '').tr
 // Received = valid (not voided) receipts of the Material Receiving Store.
 const receivedOf = (po, rowId) => round3((po.receipts || []).reduce((n, r) => (r.rowId === rowId && !r.voided ? n + r.qty : n), 0));
 
+// Enter / ArrowDown = next row, ArrowUp = previous row (also stops Enter from submitting the PO)
+const moveRow = (e) => {
+  if (!['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const list = [...document.querySelectorAll(`input[data-nav="${e.target.dataset.nav}"]:not(:disabled)`)];
+  list[list.indexOf(e.target) + (e.key === 'ArrowUp' ? -1 : 1)]?.focus();
+};
+
 /* ---------- group rows by style + model + season ---------- */
 const styleKey = (r) => [r.styleNo, r.modelCode, r.season].map((v) => String(v || '').trim().toUpperCase()).join('|');
 const sortByStyle = (rows) => {
@@ -226,9 +234,10 @@ function useClickFreeze() {
       const rank = (c) => (names[c.dataset.col] === 'Select' ? 0 : pins.includes(names[c.dataset.col]) ? 1 : 2);
 
       rows.forEach((row) => {
-        [...row.cells]
-          .sort((a, b) => rank(a) - rank(b) || a.dataset.col - b.dataset.col)
-          .forEach((c) => row.appendChild(c));
+        const current = [...row.cells];
+        const sorted = [...current].sort((a, b) => rank(a) - rank(b) || a.dataset.col - b.dataset.col);
+        // move cells only when the order really changed, so a focused input stays focused
+        if (sorted.some((c, i) => c !== current[i])) sorted.forEach((c) => row.appendChild(c));
       });
 
       const lefts = [];
@@ -724,14 +733,14 @@ function PurchaseOrders({ user }) {
           <button type="button" onClick={() => setShowHistory((v) => !v)} className={btnSecondary}>
             {showHistory ? 'Back' : 'Purchase history'}
           </button>
-        {!showForm || showHistory ? (
-          <button type="button" onClick={showForm ? () => setShowHistory(false) : openNew} className={btnPrimary}>
-            <span className="inline-flex items-center gap-2">
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              New purchase order
-            </span>
-          </button>
-        ) : null}
+          {!showForm || showHistory ? (
+            <button type="button" onClick={showForm ? () => setShowHistory(false) : openNew} className={btnPrimary}>
+              <span className="inline-flex items-center gap-2">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                New purchase order
+              </span>
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -818,15 +827,14 @@ function PurchaseOrders({ user }) {
 
             {groups.length > 0 ? (
               <>
-                <div className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">
-                  <div className="mb-1.5 flex items-center justify-between gap-3">
-                    <p className="text-xs font-medium text-zinc-700">
-                      BOMs <span className="font-normal tabular-nums text-zinc-500">({groups.filter((g) => picked[groupKey(g)]).length} of {groups.length} selected)</span>
-                    </p>
-                    <div className="flex gap-3 text-xs">
-                      <button type="button" onClick={() => setAllPicked(true)} className={`text-teal-800 hover:underline ${focus}`}>Select all</button>
-                      <button type="button" onClick={() => setAllPicked(false)} className={`text-zinc-600 hover:underline ${focus}`}>Clear</button>
-                    </div>
+                {/* BOM list stays closed until opened */}
+                <details className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-zinc-700">
+                    BOMs <span className="font-normal tabular-nums text-zinc-500">({groups.filter((g) => picked[groupKey(g)]).length} of {groups.length} selected)</span>
+                  </summary>
+                  <div className="my-1.5 flex gap-3 text-xs">
+                    <button type="button" onClick={() => setAllPicked(true)} className={`text-teal-800 hover:underline ${focus}`}>Select all</button>
+                    <button type="button" onClick={() => setAllPicked(false)} className={`text-zinc-600 hover:underline ${focus}`}>Clear</button>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {groups.map((g) => {
@@ -847,14 +855,14 @@ function PurchaseOrders({ user }) {
                       );
                     })}
                   </div>
-                </div>
+                </details>
 
                 {/* Free stock only: completed seasons + open-season surplus not committed to active POs */}
                 {pools.length > 0 ? (
-                  <div className="rounded-md border border-zinc-200">
-                    <p className="border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700">
+                  <details className="rounded-md border border-zinc-200">
+                    <summary className="cursor-pointer bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700">
                       Actual available stock <span className="font-normal text-zinc-500">· free stock only: material of completed seasons + open-season surplus not committed to active POs. Received qty of an active PO is already inside that PO&rsquo;s ordered qty and is not counted again here.</span>
-                    </p>
+                    </summary>
                     <div className="overflow-auto">
                       <table className="w-full min-w-[760px] text-left border-separate border-spacing-0 text-[11px]">
                         <thead className="border-b border-zinc-200 text-zinc-500">
@@ -883,11 +891,11 @@ function PurchaseOrders({ user }) {
                         </tbody>
                       </table>
                     </div>
-                  </div>
+                  </details>
                 ) : null}
 
                 <p className="text-[11px] text-zinc-500">
-                  Stock adjustment is taken only from actual free stock and reserved for this PO when you save. Received qty of active POs is shown as Previous PO received and is not treated as available stock. <span className="font-medium text-zinc-700">New PO qty</span> is the remaining purchase requirement after the stock adjustment. Stock + new PO qty cannot be more than the remaining BOM requirement.
+                  Stock adjustment is taken only from actual free stock and reserved for this PO when you save. Received qty of active POs is shown as Previous PO received and is not treated as available stock. <span className="font-medium text-zinc-700">New PO qty</span> is the remaining purchase requirement after the stock adjustment. Stock + new PO qty cannot be more than the remaining BOM requirement. Press Enter or the arrow keys to move between rows.
                 </p>
                 <div className="max-h-[65vh] overflow-auto rounded-md border border-zinc-300">
                   <table data-freeze="form" className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
@@ -935,32 +943,35 @@ function PurchaseOrders({ user }) {
                                   {noArticle ? 'No code' : fmtQty(it.pool?.available || 0)}
                                 </td>
                                 <td className={`${td} text-left text-[10px] leading-tight`} style={{ maxWidth: 'none' }}>
-  {it.previousPos?.length ? (
-    it.previousPos.map((p) => (
-      <span
-        key={`${p.poId}|${p.poNo}`}
-        className="block whitespace-nowrap"
-        title={`${p.poNo} · stock ${fmtQty(p.stockQty)} · ordered ${fmtQty(p.qty)} · received ${fmtQty(p.receivedQty)} · pending ${fmtQty(p.remainingQty)}`}
-      >
-        <span className="font-semibold">{p.poNo}</span>
-        {p.qty > EPS ? ` · ${fmtQty(p.qty)} / ${fmtQty(p.receivedQty)} / ${fmtQty(p.remainingQty)}` : ''}
-        {p.stockQty > EPS ? <span className="text-teal-800"> · Stock {fmtQty(p.stockQty)}</span> : null}
-      </span>
-    ))
-  ) : (
-    '—'
-  )}
-</td>
+                                  {it.previousPos?.length ? (
+                                    it.previousPos.map((p) => (
+                                      <span
+                                        key={`${p.poId}|${p.poNo}`}
+                                        className="block whitespace-nowrap"
+                                        title={`${p.poNo} · stock ${fmtQty(p.stockQty)} · ordered ${fmtQty(p.qty)} · received ${fmtQty(p.receivedQty)} · pending ${fmtQty(p.remainingQty)}`}
+                                      >
+                                        <span className="font-semibold">{p.poNo}</span>
+                                        {p.qty > EPS ? ` · ${fmtQty(p.qty)} / ${fmtQty(p.receivedQty)} / ${fmtQty(p.remainingQty)}` : ''}
+                                        {p.stockQty > EPS ? <span className="text-teal-800"> · Stock {fmtQty(p.stockQty)}</span> : null}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
                                 <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
                                 <td className={`${td} text-right`}>{fmtQty(it.receivedQty)}</td>
                                 <td className={`${td} text-right font-semibold ${it.remainingToReceiveQty > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(it.remainingToReceiveQty)}</td>
-                                <td className={`${td}`}>
+                                <td className={td}>
                                   <input
                                     type="text"
                                     inputMode="decimal"
                                     value={adj[it.rowId] ?? ''}
                                     disabled={none || noArticle || !(it.pool?.available > EPS)}
                                     onChange={(e) => onAdj(g, it, e.target.value)}
+                                    data-nav="adj"
+                                    onKeyDown={moveRow}
+                                    onFocus={(e) => e.target.select()}
                                     aria-label={`Stock adjustment ${g.styleNo} ${it.materialName}`}
                                     placeholder="0"
                                     className={`${cellInput} ${adjNum(it) > 0 ? 'border-teal-700 bg-teal-50' : ''}`}
@@ -969,21 +980,22 @@ function PurchaseOrders({ user }) {
                                 <td className={`${td} text-right`}>{fmtQty(it.stockQty)}</td>
                                 <td className={`${td} text-right`}>{fmtQty(it.orderedQty)}</td>
                                 <td className={`${td} text-right font-semibold ${none ? 'text-zinc-500' : 'text-teal-800'}`}>{fmtQty(remaining)}</td>
-                                <td className={`${td}`}>
+                                <td className={td}>
                                   <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
+                                    type="text"
+                                    inputMode="decimal"
                                     value={v}
                                     disabled={none}
-                                    onChange={(e) => setQtys((q) => ({ ...q, [it.rowId]: e.target.value }))}
+                                    onChange={(e) => setQtys((q) => ({ ...q, [it.rowId]: decimalOnly(e.target.value) }))}
+                                    data-nav="qty"
+                                    onKeyDown={moveRow}
+                                    onFocus={(e) => e.target.select()}
                                     aria-label={`New PO qty ${g.styleNo} ${it.materialName}`}
                                     placeholder={none ? 'Fully covered' : '0'}
                                     className={`${cellInput} ${over ? 'border-red-700 text-red-700' : ''}`}
                                   />
                                 </td>
-                                <td className={`${td} text-right`} title="Unit price copied from the BOM row">{fmtMoney(it.unitPrice)}
-                                </td>
+                                <td className={`${td} text-right`} title="Unit price copied from the BOM row">{fmtMoney(it.unitPrice)}</td>
                                 <td className={`${td} text-right`}>{fmtMoney((Number(v) || 0) * (Number(it.unitPrice) || 0))}</td>
                               </tr>
                             </Fragment>
@@ -1022,282 +1034,282 @@ function PurchaseOrders({ user }) {
 
       {/* ---------- PO list ---------- */}
       {showHistory ? (
-      <section className="rounded-md border border-zinc-300 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900">Purchase orders</h3>
-            {query.trim() ? <p className="mt-0.5 text-xs tabular-nums text-zinc-500">{filtered.length} of {visiblePos.length} match</p> : null}
-          </div>
+        <section className="rounded-md border border-zinc-300 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900">Purchase orders</h3>
+              {query.trim() ? <p className="mt-0.5 text-xs tabular-nums text-zinc-500">{filtered.length} of {visiblePos.length} match</p> : null}
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-700">
-              <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} className="accent-teal-800" />
-              Show cancelled{cancelledCount ? ` (${cancelledCount})` : ''}
-            </label>
-            <button type="button" onClick={expandAll} disabled={filtered.length === 0} className={btnSmall}>Expand all</button>
-            <button type="button" onClick={collapseAll} disabled={openCount === 0} className={btnSmall}>Collapse all</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-700">
+                <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} className="accent-teal-800" />
+                Show cancelled{cancelledCount ? ` (${cancelledCount})` : ''}
+              </label>
+              <button type="button" onClick={expandAll} disabled={filtered.length === 0} className={btnSmall}>Expand all</button>
+              <button type="button" onClick={collapseAll} disabled={openCount === 0} className={btnSmall}>Collapse all</button>
 
-            <div className="relative w-full sm:w-80">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
-              <input
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setSuggestOpen(true);
-                  setActive(-1);
-                }}
-                onFocus={() => setSuggestOpen(true)}
-                onBlur={() => setSuggestOpen(false)}
-                onKeyDown={onSearchKey}
-                role="combobox"
-                aria-expanded={suggestOpen && suggestions.length > 0}
-                aria-controls="po-suggestions"
-                aria-autocomplete="list"
-                aria-label="Search purchase orders"
-                placeholder="Search PO no, style no, model no, supplier"
-                className={`${inputCls} pl-9 pr-8`}
-              />
-              {query ? (
-                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(''); setActive(-1); }} aria-label="Clear search" className={`absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-500 hover:bg-zinc-100 ${focus}`}>
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              ) : null}
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
+                <input
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSuggestOpen(true);
+                    setActive(-1);
+                  }}
+                  onFocus={() => setSuggestOpen(true)}
+                  onBlur={() => setSuggestOpen(false)}
+                  onKeyDown={onSearchKey}
+                  role="combobox"
+                  aria-expanded={suggestOpen && suggestions.length > 0}
+                  aria-controls="po-suggestions"
+                  aria-autocomplete="list"
+                  aria-label="Search purchase orders"
+                  placeholder="Search PO no, style no, model no, supplier"
+                  className={`${inputCls} pl-9 pr-8`}
+                />
+                {query ? (
+                  <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(''); setActive(-1); }} aria-label="Clear search" className={`absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-zinc-500 hover:bg-zinc-100 ${focus}`}>
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
 
-              {suggestOpen && query.trim() && suggestions.length > 0 ? (
-                <ul id="po-suggestions" role="listbox" onMouseDown={(e) => e.preventDefault()} className="absolute right-0 z-30 mt-1 max-h-80 w-full min-w-[20rem] overflow-auto rounded-md border border-zinc-300 bg-white shadow-sm">
-                  {suggestions.map((s, i) => (
-                    <li key={`${s.kind}|${s.value}`} role="option" aria-selected={i === active}>
-                      <button type="button" onClick={() => applySuggestion(s)} className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs ${i === active ? 'bg-teal-50' : 'hover:bg-zinc-50'} ${focus}`}>
-                        <span className="min-w-0 truncate">
-                          <span className="font-semibold text-zinc-900">{s.value}</span>
-                          {s.links.size > 0 && (s.kind === 'Model no' || s.kind === 'Style no') ? (
-                            <span className="ml-2 text-zinc-500">
-                              {s.kind === 'Model no' ? 'Style' : 'Model'} {[...s.links].slice(0, 3).join(', ')}
-                              {s.links.size > 3 ? ` +${s.links.size - 3}` : ''}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="shrink-0 rounded-md border border-zinc-300 bg-zinc-50 px-1.5 py-0.5 text-[11px] text-zinc-600">{s.kind}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
+                {suggestOpen && query.trim() && suggestions.length > 0 ? (
+                  <ul id="po-suggestions" role="listbox" onMouseDown={(e) => e.preventDefault()} className="absolute right-0 z-30 mt-1 max-h-80 w-full min-w-[20rem] overflow-auto rounded-md border border-zinc-300 bg-white shadow-sm">
+                    {suggestions.map((s, i) => (
+                      <li key={`${s.kind}|${s.value}`} role="option" aria-selected={i === active}>
+                        <button type="button" onClick={() => applySuggestion(s)} className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-xs ${i === active ? 'bg-teal-50' : 'hover:bg-zinc-50'} ${focus}`}>
+                          <span className="min-w-0 truncate">
+                            <span className="font-semibold text-zinc-900">{s.value}</span>
+                            {s.links.size > 0 && (s.kind === 'Model no' || s.kind === 'Style no') ? (
+                              <span className="ml-2 text-zinc-500">
+                                {s.kind === 'Model no' ? 'Style' : 'Model'} {[...s.links].slice(0, 3).join(', ')}
+                                {s.links.size > 3 ? ` +${s.links.size - 3}` : ''}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="shrink-0 rounded-md border border-zinc-300 bg-zinc-50 px-1.5 py-0.5 text-[11px] text-zinc-600">{s.kind}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="overflow-auto">
-          <table className="w-full min-w-[1200px] text-left border-separate border-spacing-0 text-[11px]">
-            <thead className={thead}>
-              <tr>
-                <th className={`${th} w-8`} />
-                <th className={th}>PO no</th>
-                <th className={th}>Buyer</th>
-                <th className={th}>Supplier</th>
-                <th className={th}>Shipping</th>
-                <th className={th}>Payment</th>
-                <th className={th}>Order date</th>
-                <th className={`${th} text-right`}>Lines</th>
-                <th className={th}>Status</th>
-                <th className={th}>Registered by</th>
-                <th className={th}>Created</th>
-                <th className={th}>Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-              {loading ? (
-                <tr><td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">Loading purchase orders…</td></tr>
-              ) : visiblePos.length === 0 ? (
+          <div className="overflow-auto">
+            <table className="w-full min-w-[1200px] text-left border-separate border-spacing-0 text-[11px]">
+              <thead className={thead}>
                 <tr>
-                  <td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">
-                    {styleFocus
-                      ? 'No purchase orders for this style.'
-                      : pos.length === 0
-                        ? 'No purchase orders yet. Select New purchase order to create the first one.'
-                        : 'No active purchase orders. Tick Show cancelled to see the cancelled ones.'}
-                  </td>
+                  <th className={`${th} w-8`} />
+                  <th className={th}>PO no</th>
+                  <th className={th}>Buyer</th>
+                  <th className={th}>Supplier</th>
+                  <th className={th}>Shipping</th>
+                  <th className={th}>Payment</th>
+                  <th className={th}>Order date</th>
+                  <th className={`${th} text-right`}>Lines</th>
+                  <th className={th}>Status</th>
+                  <th className={th}>Registered by</th>
+                  <th className={th}>Created</th>
+                  <th className={th}>Actions</th>
                 </tr>
-              ) : filtered.length === 0 ? (
-                <tr><td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">No purchase orders match your search.</td></tr>
-              ) : (
-                filtered.map((po) => {
-                  const open = Boolean(expanded[po.id]);
-                  const hlCount = styleFocus ? po.lines.filter(isFocusLine).length : 0;
-                  const editable = po.status === 'Active' && canManage(po);
-                  const shipCount = (po.shipments || []).length;
-                  const history = [...(po.stockAdjustments || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
-                  return (
-                    <Fragment key={po.id}>
-                      <tr className={`hover:bg-zinc-50 ${po.status === 'Cancelled' ? 'text-zinc-400' : ''}`}>
-                        <td className={td}>
-                          <button type="button" onClick={() => toggle(po.id)} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} lines of ${po.poNo}`} className={`rounded-md p-0.5 text-zinc-500 hover:bg-zinc-100 ${focus}`}>
-                            {open ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
-                          </button>
-                        </td>
-                        <td className={`${td} whitespace-nowrap font-semibold`}>{po.poNo}</td>
-                        <td className={td}>{po.customer}</td>
-                        <td className={td}>{po.supplier}</td>
-                        <td className={`${td} whitespace-nowrap`}>{po.shippingTerm || '—'}</td>
-                        <td className={`${td} whitespace-nowrap`}>{po.paymentTerms || '—'}</td>
-                        <td className={`${td} whitespace-nowrap`}>{fmtDate(po.orderDate)}</td>
-                        <td className={`${td} text-right`}>
-                          {po.lines.length}
-                          {styleFocus ? <span className="block text-[11px] font-normal text-teal-800">{hlCount} of this style</span> : null}
-                        </td>
-                        <td className={td}>
-                          <span className={`rounded-md border px-1.5 py-0.5 text-xs ${po.status === 'Active' ? 'border-teal-700 text-teal-800' : 'border-zinc-300 text-zinc-500'}`}>{po.status}</span>
-                        </td>
-                        <td className={td}>{po.registeredBy?.username || '—'}</td>
-                        <td className={`${td} whitespace-nowrap`}>{fmtDate(po.createdAt)}</td>
-                        <td className={td}>
-                          {canManage(po) ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {canCancel(po) ? <button type="button" onClick={() => cancelPo(po)} className={btnDanger}>Cancel PO</button> : null}
-                              <button type="button" onClick={() => deletePo(po)} className={btnDanger} aria-label={`Delete ${po.poNo}`}>Delete</button>
-                            </div>
-                          ) : (
-                            <span className="text-zinc-400">—</span>
-                          )}
-                        </td>
-                      </tr>
-                      {open ? (
-                        <tr>
-                          <td colSpan={listColSpan} className="space-y-3 bg-zinc-50 px-4 py-3">
-                            <p className="text-xs text-zinc-600">
-                              {shipCount ? `${shipCount} shipment${shipCount === 1 ? '' : 's'} (see MC Order Tracking) · ` : ''}
-                              {po.remarks ? `Remarks: ${po.remarks} · ` : ''}
-                              {editable ? 'Line total = stock adjusted + PO qty. Changing it recalculates the stock reservation.' : 'View only.'}
-                            </p>
-                            <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
-                              <table data-freeze="list" className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
-                                <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
-                                  <tr>
-                                    <MatHead view={view} />
-                                    <th className={`${th} text-right`}>BOM required</th>
-                                    <th className={`${th} text-right`}>Stock adjusted</th>
-                                    <th className={`${th} text-right`}>PO qty</th>
-                                    <th className={`${th} text-right`}>Line total</th>
-                                    <th className={`${th} text-right`}>Received</th>
-                                    <th className={`${th} text-right`}>Remaining to receive</th>
-                                    <th className={`${th} text-right`}>Unit price ($)</th>
-                                    <th className={`${th} text-right`}>Value ($)</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-                                  {sortByStyle(po.lines).map((l, i, rows) => {
-                                    const hl = isFocusLine(l);
-                                    const k = `${po.id}|${l.rowId}`;
-                                    const lineTotal = round3((l.stockQty || 0) + l.qty);
-                                    const val = lineEdits[k] ?? String(lineTotal);
-                                    const changed = val !== String(lineTotal);
-                                    const got = receivedOf(po, l.rowId);
-                                    const over = round3(Math.max(got - l.qty, 0));
-                                    const remToReceive = round3(Math.max(l.qty - got, 0));
-                                    return (
-                                      <Fragment key={l.rowId}>
-                                        {gapRow(rows, i, view.list.length + 8)}
-                                        <tr data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
-                                          <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
-                                          <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
-                                          <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
-                                          <td className={`${td}`}>
-                                            {editable ? (
-                                              <div className="flex items-center gap-1.5">
-                                                <input
-                                                  type="number"
-                                                  min={0}
-                                                  step="any"
-                                                  value={val}
-                                                  onChange={(e) => setLineEdits((m) => ({ ...m, [k]: e.target.value }))}
-                                                  aria-label={`Line total ${po.poNo} ${l.materialName}`}
-                                                  className={`${cellInput} ${changed ? 'border-teal-700 bg-teal-50' : ''}`}
-                                                />
-                                                {changed ? (
-                                                  <button type="button" onClick={() => saveLine(po, l)} disabled={savingLine === k} className={btnSmall}>
-                                                    {savingLine === k ? '…' : 'Save'}
-                                                  </button>
-                                                ) : null}
-                                              </div>
-                                            ) : (
-                                              <span className="block text-right font-semibold">{fmtQty(lineTotal)}</span>
-                                            )}
-                                          </td>
-                                          <td className={`${td} text-right ${over > EPS ? 'font-semibold text-red-700' : ''}`} title={over > EPS ? `Over-delivery ${fmtQty(over)}` : undefined}>
-                                            {fmtQty(got)}
-                                            {over > EPS ? <span className="block text-[11px]">+{fmtQty(over)} over</span> : null}
-                                          </td>
-                                          <td className={`${td} text-right font-semibold ${remToReceive > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(remToReceive)}</td>
-                                          <td className={`${td} text-right`}>{fmtMoney(l.unitPrice)}</td>
-                                          <td className={`${td} text-right`}>{fmtMoney((Number(l.unitPrice) || 0) * (Number(l.qty) || 0))}</td>
-                                        </tr>
-                                      </Fragment>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-
-                            {/* PO-wise stock adjustment history */}
-                            <details className="rounded-md border border-zinc-300 bg-white">
-                              <summary className="cursor-pointer bg-zinc-50 px-3 py-1.5 text-xs font-medium text-teal-800">Stock adjustment history dekhun ({history.length})</summary>
-                              {history.length === 0 ? (
-                                <p className="px-3 py-3 text-xs text-zinc-500">No stock adjustment history.</p>
-                              ) : (
-                                <div className="overflow-auto">
-                                  <table className="w-full min-w-[1400px] text-left border-separate border-spacing-0 text-[11px]">
-                                    <thead className="border-b border-zinc-200 text-zinc-500">
-                                      <tr>
-                                        <th className={th}>Date</th>
-                                        <th className={th}>Action</th>
-                                        <th className={th}>Buyer</th>
-                                        <th className={th}>Article code</th>
-                                        <th className={th}>Season</th>
-                                        <th className={th}>Style / model</th>
-                                        <th className={`${th} text-right`}>Total required</th>
-                                        <th className={`${th} text-right`}>Available at creation</th>
-                                        <th className={`${th} text-right`}>Previously adjusted</th>
-                                        <th className={`${th} text-right`}>Adjusted (this PO)</th>
-                                        <th className={`${th} text-right`}>Remaining available</th>
-                                        <th className={`${th} text-right`}>New PO qty</th>
-                                        <th className={th}>By</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
-                                      {history.map((h) => (
-                                        <tr key={h.adjId}>
-                                          <td className={`${td} whitespace-nowrap`}>{fmtDate(h.at)}</td>
-                                          <td className={td}>{h.kind === 'Create' ? 'PO created' : h.kind === 'Update' ? 'Qty changed' : 'PO cancelled'}</td>
-                                          <td className={td}>{h.buyer}</td>
-                                          <td className={`${td} font-semibold`}>{h.articleCode}</td>
-                                          <td className={td}>{h.season}</td>
-                                          <td className={td}>{h.styleNo} / {h.modelCode}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(h.requiredQty)}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(h.availableAtCreation)}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(h.previouslyAdjusted)}</td>
-                                          <td className={`${td} text-right font-semibold`}>{h.adjustedQty > 0 ? '+' : ''}{fmtQty(h.adjustedQty)}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(h.remainingAvailable)}</td>
-                                          <td className={`${td} text-right`}>{fmtQty(h.newPoQty)}</td>
-                                          <td className={td}>{h.by}</td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              )}
-                            </details>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                {loading ? (
+                  <tr><td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">Loading purchase orders…</td></tr>
+                ) : visiblePos.length === 0 ? (
+                  <tr>
+                    <td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">
+                      {styleFocus
+                        ? 'No purchase orders for this style.'
+                        : pos.length === 0
+                          ? 'No purchase orders yet. Select New purchase order to create the first one.'
+                          : 'No active purchase orders. Tick Show cancelled to see the cancelled ones.'}
+                    </td>
+                  </tr>
+                ) : filtered.length === 0 ? (
+                  <tr><td colSpan={listColSpan} className="px-4 py-12 text-center text-sm text-zinc-500">No purchase orders match your search.</td></tr>
+                ) : (
+                  filtered.map((po) => {
+                    const open = Boolean(expanded[po.id]);
+                    const hlCount = styleFocus ? po.lines.filter(isFocusLine).length : 0;
+                    const editable = po.status === 'Active' && canManage(po);
+                    const shipCount = (po.shipments || []).length;
+                    const history = [...(po.stockAdjustments || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
+                    return (
+                      <Fragment key={po.id}>
+                        <tr className={`hover:bg-zinc-50 ${po.status === 'Cancelled' ? 'text-zinc-400' : ''}`}>
+                          <td className={td}>
+                            <button type="button" onClick={() => toggle(po.id)} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} lines of ${po.poNo}`} className={`rounded-md p-0.5 text-zinc-500 hover:bg-zinc-100 ${focus}`}>
+                              {open ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+                            </button>
+                          </td>
+                          <td className={`${td} whitespace-nowrap font-semibold`}>{po.poNo}</td>
+                          <td className={td}>{po.customer}</td>
+                          <td className={td}>{po.supplier}</td>
+                          <td className={`${td} whitespace-nowrap`}>{po.shippingTerm || '—'}</td>
+                          <td className={`${td} whitespace-nowrap`}>{po.paymentTerms || '—'}</td>
+                          <td className={`${td} whitespace-nowrap`}>{fmtDate(po.orderDate)}</td>
+                          <td className={`${td} text-right`}>
+                            {po.lines.length}
+                            {styleFocus ? <span className="block text-[11px] font-normal text-teal-800">{hlCount} of this style</span> : null}
+                          </td>
+                          <td className={td}>
+                            <span className={`rounded-md border px-1.5 py-0.5 text-xs ${po.status === 'Active' ? 'border-teal-700 text-teal-800' : 'border-zinc-300 text-zinc-500'}`}>{po.status}</span>
+                          </td>
+                          <td className={td}>{po.registeredBy?.username || '—'}</td>
+                          <td className={`${td} whitespace-nowrap`}>{fmtDate(po.createdAt)}</td>
+                          <td className={td}>
+                            {canManage(po) ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {canCancel(po) ? <button type="button" onClick={() => cancelPo(po)} className={btnDanger}>Cancel PO</button> : null}
+                                <button type="button" onClick={() => deletePo(po)} className={btnDanger} aria-label={`Delete ${po.poNo}`}>Delete</button>
+                              </div>
+                            ) : (
+                              <span className="text-zinc-400">—</span>
+                            )}
                           </td>
                         </tr>
-                      ) : null}
-                    </Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                        {open ? (
+                          <tr>
+                            <td colSpan={listColSpan} className="space-y-3 bg-zinc-50 px-4 py-3">
+                              <p className="text-xs text-zinc-600">
+                                {shipCount ? `${shipCount} shipment${shipCount === 1 ? '' : 's'} (see MC Order Tracking) · ` : ''}
+                                {po.remarks ? `Remarks: ${po.remarks} · ` : ''}
+                                {editable ? 'Line total = stock adjusted + PO qty. Changing it recalculates the stock reservation.' : 'View only.'}
+                              </p>
+                              <div className="overflow-auto rounded-md border border-zinc-300 bg-white">
+                                <table data-freeze="list" className="w-full min-w-max text-left border-separate border-spacing-0 text-[11px]">
+                                  <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
+                                    <tr>
+                                      <MatHead view={view} />
+                                      <th className={`${th} text-right`}>BOM required</th>
+                                      <th className={`${th} text-right`}>Stock adjusted</th>
+                                      <th className={`${th} text-right`}>PO qty</th>
+                                      <th className={`${th} text-right`}>Line total</th>
+                                      <th className={`${th} text-right`}>Received</th>
+                                      <th className={`${th} text-right`}>Remaining to receive</th>
+                                      <th className={`${th} text-right`}>Unit price ($)</th>
+                                      <th className={`${th} text-right`}>Value ($)</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                                    {sortByStyle(po.lines).map((l, i, rows) => {
+                                      const hl = isFocusLine(l);
+                                      const k = `${po.id}|${l.rowId}`;
+                                      const lineTotal = round3((l.stockQty || 0) + l.qty);
+                                      const val = lineEdits[k] ?? String(lineTotal);
+                                      const changed = val !== String(lineTotal);
+                                      const got = receivedOf(po, l.rowId);
+                                      const over = round3(Math.max(got - l.qty, 0));
+                                      const remToReceive = round3(Math.max(l.qty - got, 0));
+                                      return (
+                                        <Fragment key={l.rowId}>
+                                          {gapRow(rows, i, view.list.length + 8)}
+                                          <tr data-hl={hl ? 'true' : undefined} className={hl ? 'bg-teal-50' : ''}>
+                                            <MatCells row={{ ...l, supplier: l.supplier || po.supplier }} view={view} bg={hl ? 'bg-teal-50' : 'bg-white'} />
+                                            <td className={`${td} text-right`}>{fmtQty(l.requiredQty)}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(l.stockQty)}</td>
+                                            <td className={`${td} text-right font-semibold`}>{fmtQty(l.qty)}</td>
+                                            <td className={td}>
+                                              {editable ? (
+                                                <div className="flex items-center gap-1.5">
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    step="any"
+                                                    value={val}
+                                                    onChange={(e) => setLineEdits((m) => ({ ...m, [k]: e.target.value }))}
+                                                    aria-label={`Line total ${po.poNo} ${l.materialName}`}
+                                                    className={`${cellInput} ${changed ? 'border-teal-700 bg-teal-50' : ''}`}
+                                                  />
+                                                  {changed ? (
+                                                    <button type="button" onClick={() => saveLine(po, l)} disabled={savingLine === k} className={btnSmall}>
+                                                      {savingLine === k ? '…' : 'Save'}
+                                                    </button>
+                                                  ) : null}
+                                                </div>
+                                              ) : (
+                                                <span className="block text-right font-semibold">{fmtQty(lineTotal)}</span>
+                                              )}
+                                            </td>
+                                            <td className={`${td} text-right ${over > EPS ? 'font-semibold text-red-700' : ''}`} title={over > EPS ? `Over-delivery ${fmtQty(over)}` : undefined}>
+                                              {fmtQty(got)}
+                                              {over > EPS ? <span className="block text-[11px]">+{fmtQty(over)} over</span> : null}
+                                            </td>
+                                            <td className={`${td} text-right font-semibold ${remToReceive > EPS ? 'text-amber-700' : 'text-zinc-500'}`}>{fmtQty(remToReceive)}</td>
+                                            <td className={`${td} text-right`}>{fmtMoney(l.unitPrice)}</td>
+                                            <td className={`${td} text-right`}>{fmtMoney((Number(l.unitPrice) || 0) * (Number(l.qty) || 0))}</td>
+                                          </tr>
+                                        </Fragment>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              {/* PO-wise stock adjustment history */}
+                              <details className="rounded-md border border-zinc-300 bg-white">
+                                <summary className="cursor-pointer bg-zinc-50 px-3 py-1.5 text-xs font-medium text-teal-800">Stock adjustment history dekhun ({history.length})</summary>
+                                {history.length === 0 ? (
+                                  <p className="px-3 py-3 text-xs text-zinc-500">No stock adjustment history.</p>
+                                ) : (
+                                  <div className="overflow-auto">
+                                    <table className="w-full min-w-[1400px] text-left border-separate border-spacing-0 text-[11px]">
+                                      <thead className="border-b border-zinc-200 text-zinc-500">
+                                        <tr>
+                                          <th className={th}>Date</th>
+                                          <th className={th}>Action</th>
+                                          <th className={th}>Buyer</th>
+                                          <th className={th}>Article code</th>
+                                          <th className={th}>Season</th>
+                                          <th className={th}>Style / model</th>
+                                          <th className={`${th} text-right`}>Total required</th>
+                                          <th className={`${th} text-right`}>Available at creation</th>
+                                          <th className={`${th} text-right`}>Previously adjusted</th>
+                                          <th className={`${th} text-right`}>Adjusted (this PO)</th>
+                                          <th className={`${th} text-right`}>Remaining available</th>
+                                          <th className={`${th} text-right`}>New PO qty</th>
+                                          <th className={th}>By</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
+                                        {history.map((h) => (
+                                          <tr key={h.adjId}>
+                                            <td className={`${td} whitespace-nowrap`}>{fmtDate(h.at)}</td>
+                                            <td className={td}>{h.kind === 'Create' ? 'PO created' : h.kind === 'Update' ? 'Qty changed' : 'PO cancelled'}</td>
+                                            <td className={td}>{h.buyer}</td>
+                                            <td className={`${td} font-semibold`}>{h.articleCode}</td>
+                                            <td className={td}>{h.season}</td>
+                                            <td className={td}>{h.styleNo} / {h.modelCode}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(h.requiredQty)}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(h.availableAtCreation)}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(h.previouslyAdjusted)}</td>
+                                            <td className={`${td} text-right font-semibold`}>{h.adjustedQty > 0 ? '+' : ''}{fmtQty(h.adjustedQty)}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(h.remainingAvailable)}</td>
+                                            <td className={`${td} text-right`}>{fmtQty(h.newPoQty)}</td>
+                                            <td className={td}>{h.by}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </details>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : null}
 
       {/* ---------- Full BOM (read-only) ---------- */}

@@ -3,6 +3,7 @@
 import { IBM_Plex_Sans } from 'next/font/google';
 
 import './globals.css';
+import SimpleNumberInput from './components/SimpleNumberInput';
 
 const plex = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600'], display: 'swap' });
 
@@ -22,6 +23,7 @@ export default function RootLayout({ children }) {
       <body
         className={`min-h-screen bg-zinc-100 text-zinc-900 antialiased selection:bg-teal-700/20 ${plex.className}`}
       >
+        <SimpleNumberInput />
         {children}
       </body>
     </html>
