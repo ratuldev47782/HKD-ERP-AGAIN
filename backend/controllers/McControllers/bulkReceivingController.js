@@ -20,6 +20,7 @@ const { EPS, round3 } = require('../DevelopmentControllers/requirements');
 const bulkStock = require('./bulkStockController');
 
 const LAB_DIP_STATUSES = ['Validated', 'Not Validated', 'N/A', 'Pending'];
+const SHIP_MODES = ['', 'FCL', 'LCL', 'Air Freight', 'Courier', 'Sea-Air', 'Air-Sea', 'By Road', 'By Rail', 'Hand Carry', 'Break Bulk', 'Local Delivery'];
 
 const whoIs = (u) => ({ userId: u._id, username: u.username });
 
@@ -28,6 +29,25 @@ function readDate(v, label) {
   if (!v || Number.isNaN(d.getTime())) throw new HttpError(400, `${label} is invalid.`);
   return d;
 }
+
+const readOptDate = (v, label) => {
+  if (v === undefined || v === null || v === '') return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) throw new HttpError(400, `${label} is invalid.`);
+  return d;
+};
+
+const readMode = (v) => {
+  const s = String(v || '').trim();
+  if (!SHIP_MODES.includes(s)) throw new HttpError(400, 'Select a valid Shipment Mode.');
+  return s;
+};
+
+const readExpected = (v) => {
+  const qty = round3(Number(v));
+  if (!Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Expected quantity must be 0 or more.');
+  return qty;
+};
 
 const validQty = (v) => {
   const qty = round3(Number(v));
@@ -177,12 +197,20 @@ async function createReceipts(req, res, next) {
 
     const supplierInvoiceNo = String(req.body.supplierInvoiceNo || '').trim();
     if (!supplierInvoiceNo) throw new HttpError(400, 'Supplier invoice no is required.');
-    const inDate = readDate(req.body.inDate, 'In date');
+    const inDateRaw = req.body.inDate ? readDate(req.body.inDate, 'In date') : null;
     const awb = String(req.body.awb || '').trim().slice(0, 120);
     const labDipStatus = readLabDip(req.body.labDipStatus);
+    const shipType = readMode(req.body.shipType);
+    const port = String(req.body.port || '').trim().slice(0, 120);
+    const pkg = String(req.body.pkg || '').trim().slice(0, 120);
+    const atd = readOptDate(req.body.atd, 'ATD');
+    const eta = readOptDate(req.body.eta, 'ETA');
 
-    const lines = Array.isArray(req.body.lines) ? req.body.lines.filter((l) => Number(l.qty) > 0) : [];
-    if (!lines.length) throw new HttpError(400, 'Enter a received quantity for at least one material.');
+    const lines = Array.isArray(req.body.lines)
+      ? req.body.lines.filter((l) => Number(l.qty) > 0 || Number(l.expectedQty) > 0)
+      : [];
+    if (!lines.length) throw new HttpError(400, 'Enter an expected or received quantity for at least one material.');
+    if (lines.some((l) => Number(l.qty) > 0) && !inDateRaw) throw new HttpError(400, 'In date is required.');
 
     const invKey = supplierInvoiceNo.trim().toUpperCase();
     const batchId = crypto.randomUUID();
@@ -192,7 +220,8 @@ async function createReceipts(req, res, next) {
       const poLine = po.lines.find((x) => x.rowId === l.rowId);
       if (!poLine) throw new HttpError(400, 'A material does not belong to this PO.');
       if (!(poLine.qty > 0)) throw new HttpError(400, 'This material is fully covered by stock.');
-      const qty = validQty(l.qty);
+      const qty = Number(l.qty) > 0 ? validQty(l.qty) : 0;
+      const exp = l.expectedQty !== undefined && l.expectedQty !== null && l.expectedQty !== '' ? readExpected(l.expectedQty) : null;
       const sameEntry = po.receipts.filter(
         (r) => !r.voided && String(r.supplierInvoiceNo || '').trim().toUpperCase() === invKey
       );
@@ -200,17 +229,25 @@ async function createReceipts(req, res, next) {
         sameEntry.find((r) => r.rowId === poLine.rowId && !(Number(r.qty) > 0)) ||
         sameEntry.find((r) => r.rowId === poLine.rowId);
       if (target) {
-        const totalQty = round3((Number(target.qty) || 0) + qty);
-        target.batchId = batchId;
-        target.qty = totalQty;
-        target.expectedQty = poLine.qty;
-        if (target.ata) target.inDate = target.ata;
-        else if (inDate) target.inDate = inDate;
+        if (qty > 0) {
+          const totalQty = round3((Number(target.qty) || 0) + qty);
+          target.batchId = batchId;
+          target.qty = totalQty;
+          target.inDate = inDateRaw || target.inDate;
+          target.ata = target.inDate; // ATA (in date) is automatic
+          target.history.push({ at: now, by: by.username, action: 'Created', qty: totalQty, supplierInvoiceNo, inDate: target.inDate });
+        }
+        if (exp !== null) target.expectedQty = exp;
+        else if (!(Number(target.expectedQty) > 0)) target.expectedQty = poLine.qty;
+        if (shipType) target.shipType = shipType;
+        if (port) target.port = port;
+        if (pkg) target.pkg = pkg;
+        if (atd) target.atd = atd;
+        if (eta) target.eta = eta;
         target.awb = awb || target.awb;
         target.labDipStatus = labDipStatus || target.labDipStatus;
         target.updatedAt = now;
         target.updatedBy = by;
-        target.history.push({ at: now, by: by.username, action: 'Created', qty: totalQty, supplierInvoiceNo, inDate: target.inDate });
         continue;
       }
       po.receipts.push({
@@ -223,14 +260,20 @@ async function createReceipts(req, res, next) {
         articleCode: poLine.articleCode,
         buyer: po.customer,
         supplierInvoiceNo,
-        inDate,
+        shipType,
+        port,
+        pkg,
+        inDate: inDateRaw,
+        atd,
+        eta,
+        ata: qty > 0 ? inDateRaw : null,
         awb,
         labDipStatus,
-        expectedQty: poLine.qty,
+        expectedQty: exp !== null ? exp : poLine.qty,
         qty,
         createdAt: now,
         createdBy: by,
-        history: [{ at: now, by: by.username, action: 'Created', qty, supplierInvoiceNo, inDate }],
+        history: [{ at: now, by: by.username, action: 'Created', qty, supplierInvoiceNo, inDate: inDateRaw }],
       });
     }
     await po.save();
@@ -255,10 +298,20 @@ async function updateReceipt(req, res, next) {
       if (!inv) throw new HttpError(400, 'Supplier invoice no is required.');
       r.supplierInvoiceNo = inv;
     }
-    if (req.body.inDate !== undefined) r.inDate = r.ata || readDate(req.body.inDate, 'In date');
+    if (req.body.inDate !== undefined) {
+      r.inDate = readDate(req.body.inDate, 'In date');
+      if (Number(r.qty) > 0) r.ata = r.inDate; // ATA (in date) is automatic
+    }
     if (req.body.qty !== undefined) r.qty = validQty(req.body.qty);
     if (req.body.awb !== undefined) r.awb = String(req.body.awb || '').trim().slice(0, 120);
     if (req.body.labDipStatus !== undefined) r.labDipStatus = readLabDip(req.body.labDipStatus);
+    if (req.body.shipType !== undefined) r.shipType = readMode(req.body.shipType);
+    if (req.body.port !== undefined) r.port = String(req.body.port || '').trim().slice(0, 120);
+    if (req.body.pkg !== undefined) r.pkg = String(req.body.pkg || '').trim().slice(0, 120);
+    if (req.body.atd !== undefined) r.atd = readOptDate(req.body.atd, 'ATD');
+    if (req.body.eta !== undefined) r.eta = readOptDate(req.body.eta, 'ETA');
+    if (req.body.expectedQty !== undefined) r.expectedQty = readExpected(req.body.expectedQty);
+    if (Number(r.qty) > 0 && r.inDate) r.ata = r.inDate;
 
     const by = whoIs(req.currentUser);
     r.updatedAt = new Date();

@@ -83,13 +83,16 @@ async function getTracking(req, res, next) {
         supplier: po.supplier || '',
       }));
 
-      // Receiving entries: one column = one PO + supplier invoice (valid receipts only).
+      // Receiving entries: one column = one PO + supplier invoice.
+      // A receipt with qty 0 and expectedQty > 0 is a planned entry (expected qty saved
+      // from Order Tracking); its actual received qty comes from the Bulk Receiving Store.
       const entries = [];
       for (const po of bomPos) {
         const poId = String(po._id);
         const byInvoice = new Map();
         for (const r of po.receipts || []) {
-          if (r.voided || !(Number(r.qty) > 0)) continue;
+          if (r.voided) continue;
+          if (!(Number(r.qty) > 0) && !(Number(r.expectedQty) > 0)) continue;
           const invoice = String(r.supplierInvoiceNo || '').trim();
           const key = `${poId}|${invoice.toUpperCase()}`;
           if (!byInvoice.has(key)) {
@@ -98,25 +101,37 @@ async function getTracking(req, res, next) {
           byInvoice.get(key).receipts.push(r);
         }
         for (const grp of byInvoice.values()) {
-          const qtys = {};
+          const qtys = {}; // rowId -> actual received qty (valid receipts)
+          const expected = {}; // rowId -> expected qty to receive (manual entry)
           const receiptIds = {};
           let otherQty = 0;
           let inDate = null;
           let awb = '';
           let labDipStatus = '';
+          let shipType = '';
+          let port = '';
+          let pkg = '';
+          let atd = null;
+          let eta = null;
           let createdAt = null;
           grp.receipts.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
           for (const r of grp.receipts) {
             if (!rowIds.has(r.rowId)) {
-              otherQty = round3(otherQty + r.qty);
+              otherQty = round3(otherQty + (Number(r.qty) || 0));
               continue;
             }
             qtys[r.rowId] = round3((qtys[r.rowId] || 0) + (Number(r.qty) || 0));
+            expected[r.rowId] = Math.max(Number(expected[r.rowId]) || 0, Number(r.expectedQty) || 0);
             receiptIds[r.rowId] = r.receiptId;
             const d = receiptDate(r);
             if (d && (!inDate || new Date(d) > new Date(inDate))) inDate = d;
+            if (r.shipType) shipType = r.shipType;
+            if (r.port) port = r.port;
+            if (r.pkg) pkg = r.pkg;
             if (r.awb) awb = r.awb;
             if (r.labDipStatus) labDipStatus = r.labDipStatus;
+            if (r.atd) atd = r.atd;
+            if (r.eta) eta = r.eta;
             if (r.createdAt && (!createdAt || new Date(r.createdAt) > new Date(createdAt))) createdAt = r.createdAt;
           }
           // An entry that only carries other BOMs' materials is not part of this BOM.
@@ -127,10 +142,16 @@ async function getTracking(req, res, next) {
             poNo: po.poNo,
             supplier: grp.supplier,
             invoiceNo: grp.invoiceNo,
-            inDate: inDate ? new Date(inDate).toISOString() : null,
+            shipType,
+            port,
+            pkg,
+            atd: atd ? new Date(atd).toISOString() : null,
+            eta: eta ? new Date(eta).toISOString() : null,
+            inDate: inDate ? new Date(inDate).toISOString() : null, // ATA (auto = receiving in date)
             awb,
             labDipStatus,
             qtys,
+            expected,
             receiptIds,
             otherQty,
             createdAt: createdAt || po.createdAt || null,

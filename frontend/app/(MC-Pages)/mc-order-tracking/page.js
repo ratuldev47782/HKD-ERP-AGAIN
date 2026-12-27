@@ -14,12 +14,12 @@ const inputCls =
 const btn = `rounded-md border px-2.5 py-1 text-xs font-medium disabled:opacity-60 ${focus}`;
 const btnSecondary = `${btn} border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50`;
 const btnPrimary = `${btn} border-teal-800 bg-teal-800 text-white hover:bg-teal-900`;
-const th = 'border border-zinc-300 bg-zinc-100 px-1.5 py-1 text-center align-bottom text-[10px] font-bold leading-tight text-zinc-800';
-const td = 'border border-zinc-300 px-1.5 py-0.5 align-top text-[11px]';
+const th = 'border border-zinc-300 bg-zinc-100 px-1 py-0.5 text-center align-bottom text-[9px] font-bold leading-tight text-zinc-800';
+const td = 'border border-zinc-300 px-1 py-px align-middle text-[10px] leading-tight';
 const num = `${td} text-right tabular-nums`;
 // header-block fields of a receiving entry column (compact)
-const hIn = 'block h-5 w-full min-w-0 rounded border border-zinc-300 bg-white px-0.5 text-[10px] font-normal text-zinc-900 outline-none focus:border-teal-700 focus:ring-1 focus:ring-teal-700/30 disabled:bg-zinc-50 disabled:text-zinc-500';
-const qtyIn = 'block h-5 w-full rounded border border-transparent bg-transparent px-1 text-right text-[11px] tabular-nums outline-none focus:border-teal-700 focus:bg-teal-50';
+const hIn = 'block h-[17px] w-full min-w-0 rounded border border-zinc-300 bg-white px-0.5 text-[9px] font-normal leading-none text-zinc-900 outline-none focus:border-teal-700 focus:ring-1 focus:ring-teal-700/30 disabled:bg-zinc-50 disabled:text-zinc-500';
+const qtyIn = 'block h-[17px] w-full rounded-none border-b border-zinc-200 bg-amber-50/40 px-1 text-right text-[10px] leading-none tabular-nums outline-none focus:bg-amber-50';
 // Excel row 13: the sections of the sheet
 const BANDS = [
   'bg-zinc-200 text-zinc-800', // 1. Material
@@ -33,24 +33,40 @@ const BANDS = [
 const API = `${API_URL}/api`;
 const CATEGORIES = ['Fabric', 'Accessories', 'Print & Embroidery', 'Packing', 'Others'];
 const LAB_DIP = ['', 'Validated', 'Not Validated', 'N/A', 'Pending'];
+const SHIP_MODES = ['', 'FCL', 'LCL', 'Air Freight', 'Courier', 'Sea-Air', 'Air-Sea', 'By Road', 'By Rail', 'Hand Carry', 'Break Bulk', 'Local Delivery'];
 const EPS = 0.0005;
 
-// column widths, in the same order as the cells are drawn
-const W_MAT = [36, 170, 200, 100, 110, 130, 60]; // SL, Material, Description, Article, Color, Supplier, Unit
-const W_REQ = [70, 70, 90, 90]; // Cons, Wastage, Required, Need to order
-const W_STOCK = [90]; // Stock Qty (own column), reserved from bulk stock on MC Purchase Orders
-const W_PONO = 120; // one column per PO number
-const W_PO = [90, 100, 100]; // PO qty, Remaining, PO value
-const W_RES = [100, 110, 100, 100, 100, 130]; // Total received, Last in-house, Balance, In hand, Gmts possible, Status
-const W_ENTRY = 150;
-const W_ADD = 90;
+// fixed left columns (can be frozen by clicking the header)
+const FREEZE_COLS = [
+  { key: 'sl', label: 'SL', w: 26 },
+  { key: 'material', label: 'Material', w: 150 },
+  { key: 'description', label: 'Description', w: 170 },
+  { key: 'article', label: 'Article code', w: 88 },
+  { key: 'color', label: 'Color', w: 90 },
+  { key: 'supplier', label: 'Supplier', w: 110 },
+  { key: 'unit', label: 'Unit', w: 44 },
+  { key: 'cons', label: 'Cons. / pc', w: 54 },
+  { key: 'wastage', label: 'Wastage %', w: 54 },
+  { key: 'required', label: 'Required Qty', w: 68 },
+  { key: 'need', label: 'Need to Order', w: 68 },
+  { key: 'stock', label: 'Stock Qty', w: 68 },
+];
+const W_MAT = FREEZE_COLS.slice(0, 7).map((c) => c.w);
+const W_REQ = FREEZE_COLS.slice(7, 11).map((c) => c.w);
+const W_STOCK = FREEZE_COLS.slice(11).map((c) => c.w);
+const W_PONO = 95; // one column per PO number
+const W_PO = [62, 70, 76]; // PO qty, Remaining, PO value
+const W_RES = [66, 76, 66, 70, 60, 80]; // Total received, Last in-house, Balance, In hand, Gmts possible, Status
+const W_ENTRY = 134;
+const W_ADD = 58;
+const DEFAULT_PINS = ['sl', 'material'];
+const PIN_KEY = 'bulk-tracking-freeze';
 
 const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 const fmtQty = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
 const fmtMoney = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—');
 const toInput = (v) => (v ? String(v).slice(0, 10) : ''); // value of <input type="date">
-const todayISO = () => new Date().toISOString().slice(0, 10);
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
 const uniq = (list) => [...new Set(list.filter(Boolean))].sort();
 
@@ -70,8 +86,8 @@ const STATUS_HELP = {
 // label on the left, field on the right, so the entry header stays short
 function HF({ label, title, children }) {
   return (
-    <label title={title} className="mt-0.5 grid grid-cols-[38px_minmax(0,1fr)] items-center gap-1 text-left text-[9px] font-bold leading-tight text-zinc-700">
-      <span>{label}</span>
+    <label title={title} className="mt-0.5 grid grid-cols-[34px_minmax(0,1fr)] items-center gap-0.5 text-left text-[9px] font-bold leading-tight text-zinc-700">
+      <span className="truncate">{label}</span>
       {children}
     </label>
   );
@@ -87,8 +103,27 @@ function Tracking({ user }) {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [message, setMessage] = useState(null);
 
+  // frozen columns (click a header to freeze / unfreeze)
+  const [pins, setPins] = useState(DEFAULT_PINS);
+  useEffect(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem(PIN_KEY));
+      if (Array.isArray(s)) setPins(s.filter((k) => FREEZE_COLS.some((c) => c.key === k)));
+    } catch {}
+  }, []);
+  const togglePin = (key) => {
+    const next = pins.includes(key) ? pins.filter((k) => k !== key) : [...pins, key];
+    setPins(next);
+    try {
+      localStorage.setItem(PIN_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  const isPinned = (key) => pins.includes(key);
+  const pinLeft = (key) =>
+    FREEZE_COLS.slice(0, FREEZE_COLS.findIndex((c) => c.key === key)).reduce((n, c) => n + (pins.includes(c.key) ? c.w : 0), 0);
+
   // receiving entry edits (shared by all BOMs of the sheet)
-  const [drafts, setDrafts] = useState({}); // entryId -> { h: header edits, q: qty edits }
+  const [drafts, setDrafts] = useState({}); // entryId -> { h: header edits, exp: expected qty edits }
   const [newEntries, setNewEntries] = useState([]); // entries not saved yet
   const [busy, setBusy] = useState(null);
 
@@ -184,10 +219,16 @@ function Tracking({ user }) {
       (b.entries || []).forEach((e) => {
         const cur = map.get(e.entryId);
         if (!cur) {
-          map.set(e.entryId, { ...e, qtys: { ...(e.qtys || {}) }, receiptIds: { ...(e.receiptIds || {}) } });
+          map.set(e.entryId, {
+            ...e,
+            qtys: { ...(e.qtys || {}) },
+            expected: { ...(e.expected || {}) },
+            receiptIds: { ...(e.receiptIds || {}) },
+          });
           return;
         }
         Object.assign(cur.qtys, e.qtys || {});
+        Object.assign(cur.expected, e.expected || {});
         Object.assign(cur.receiptIds, e.receiptIds || {});
       })
     );
@@ -221,16 +262,21 @@ function Tracking({ user }) {
   const allRows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
 
   const head = (e) => ({ ...e, ...(drafts[e.entryId]?.h || {}) });
-  const qtyOf = (e, rowId) => {
-    const d = drafts[e.entryId]?.q;
+
+  // expected qty to receive: manual entry (draft first, then saved value)
+  const expectedOf = (e, rowId) => {
+    const d = drafts[e.entryId]?.exp;
     if (d && rowId in d) return d[rowId];
-    const v = e.qtys?.[rowId];
-    return v === undefined ? '' : String(v);
+    const v = e.expected?.[rowId];
+    return v === undefined || v === null ? '' : String(v);
   };
+  // actual received qty: automatic, from the saved receipts in the Bulk Material Receiving Store
+  const actualOf = (e, rowId) => Number(e.qtys?.[rowId]) || 0;
+
   const setHead = (id, key, val) =>
-    setDrafts((d) => ({ ...d, [id]: { h: { ...(d[id]?.h || {}), [key]: val }, q: d[id]?.q || {} } }));
-  const setQty = (id, rowId, val) =>
-    setDrafts((d) => ({ ...d, [id]: { h: d[id]?.h || {}, q: { ...(d[id]?.q || {}), [rowId]: val } } }));
+    setDrafts((d) => ({ ...d, [id]: { h: { ...(d[id]?.h || {}), [key]: val }, exp: d[id]?.exp || {} } }));
+  const setExp = (id, rowId, val) =>
+    setDrafts((d) => ({ ...d, [id]: { h: d[id]?.h || {}, exp: { ...(d[id]?.exp || {}), [rowId]: val } } }));
   const dropDraft = (id) =>
     setDrafts((d) => {
       const next = { ...d };
@@ -240,22 +286,25 @@ function Tracking({ user }) {
 
   const addEntry = () => {
     const id = `new-${Date.now()}`;
-    setNewEntries((n) => [...n, { entryId: id, poId: '', poNo: '', invoiceNo: '', inDate: todayISO(), awb: '', labDipStatus: '', qtys: {}, otherQty: 0 }]);
+    setNewEntries((n) => [
+      ...n,
+      { entryId: id, poId: '', poNo: '', invoiceNo: '', shipType: '', port: '', awb: '', pkg: '', atd: '', eta: '', labDipStatus: '', inDate: null, qtys: {}, expected: {} },
+    ]);
   };
 
-  // total qty of a BOM row on entries of one PO, drafts included
+  // total actual received qty of a BOM row on entries of one PO
   const recvByPo = (row, poId) =>
-    entries.reduce((n, e) => (head(e).poId === poId ? n + (Number(qtyOf(e, row.rowId)) || 0) : n), 0);
+    entries.reduce((n, e) => (head(e).poId === poId ? n + actualOf(e, row.rowId) : n), 0);
 
   /* ---------- per material: the right-hand side of the Excel sheet ---------- */
   const calc = (row) => {
     let received = 0;
     let lastIn = '';
     entries.forEach((e) => {
-      const qty = Number(qtyOf(e, row.rowId)) || 0;
+      const qty = actualOf(e, row.rowId);
       if (qty > 0) {
         received += qty;
-        const d = toInput(head(e).inDate);
+        const d = toInput(e.inDate);
         if (d && d > lastIn) lastIn = d;
       }
     });
@@ -273,11 +322,8 @@ function Tracking({ user }) {
     return { received, lastIn, balance, inHand, gmts, value, status };
   };
 
-  const calcs = useMemo(
-    () => new Map(allRows.map((r) => [r.rowId, calc(r)])),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allRows, drafts, newEntries]
-  );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const calcs = useMemo(() => new Map(allRows.map((r) => [r.rowId, calc(r)])), [allRows, entries]);
 
   const totalValue = [...calcs.values()].reduce((n, c) => n + c.value, 0);
 
@@ -287,53 +333,58 @@ function Tracking({ user }) {
     if (!h.poId) return setMessage({ type: 'error', text: `Entry ${no}: select the PO of this entry.` });
     const invoiceNo = String(h.invoiceNo || '').trim();
     if (!invoiceNo) return setMessage({ type: 'error', text: `Entry ${no}: enter the supplier invoice no.` });
-    const inDate = toInput(h.inDate);
-    if (!inDate) return setMessage({ type: 'error', text: `Entry ${no}: enter the in date.` });
+    const atd = toInput(h.atd);
+    const eta = toInput(h.eta);
+    if (atd && eta && eta < atd) return setMessage({ type: 'error', text: `Entry ${no}: ETA cannot be before ATD.` });
+    if (atd && e.inDate && toInput(e.inDate) < atd) return setMessage({ type: 'error', text: `Entry ${no}: ATA (in date) cannot be before ATD.` });
     const awb = String(h.awb || '').trim();
+    const port = String(h.port || '').trim();
+    const pkg = String(h.pkg || '').trim();
+    const shipType = h.shipType || '';
     const labDipStatus = h.labDipStatus || '';
 
     const rowsOfPo = allRows.filter((r) => r.pos.some((p) => p.poId === h.poId));
-    const qtyNum = (r) => {
-      const t = qtyOf(e, r.rowId);
+    const expNum = (r) => {
+      const t = expectedOf(e, r.rowId);
       return t === '' ? 0 : Number(t);
     };
     for (const r of rowsOfPo) {
-      const q = qtyNum(r);
-      if (!Number.isFinite(q) || q < 0) return setMessage({ type: 'error', text: `${r.materialName}: enter a valid received quantity.` });
-      if (!e.isNew && e.receiptIds?.[r.rowId] && !(q > 0)) {
-        return setMessage({ type: 'error', text: `${r.materialName}: this entry is already received. Voiding or setting 0 is not allowed.` });
-      }
+      const q = expNum(r);
+      if (!Number.isFinite(q) || q < 0) return setMessage({ type: 'error', text: `${r.materialName}: enter a valid expected quantity.` });
     }
-    const receiptIds = e.receiptIds || {};
-    const lines = rowsOfPo.filter((r) => qtyNum(r) > 0).map((r) => ({ rowId: r.rowId, qty: qtyNum(r) }));
+    const header = { shipType, port, awb, pkg, atd: atd || '', eta: eta || '', labDipStatus };
 
     setBusy(e.entryId);
     setMessage(null);
     try {
       if (e.isNew) {
-        if (!lines.length) return setMessage({ type: 'error', text: `Entry ${no}: enter a received quantity for at least one material.` });
-        await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, inDate, awb, labDipStatus, lines });
+        const lines = rowsOfPo.filter((r) => expNum(r) > 0).map((r) => ({ rowId: r.rowId, expectedQty: expNum(r) }));
+        if (!lines.length) return setMessage({ type: 'error', text: `Entry ${no}: enter an expected quantity for at least one material.` });
+        await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, ...header, lines });
       } else {
-        // Update the receipt rows of this entry first, then add the new rows under the same invoice.
-        const orig = { invoiceNo: e.invoiceNo || '', inDate: toInput(e.inDate), awb: e.awb || '', labDipStatus: e.labDipStatus || '' };
-        const headerChanged = orig.invoiceNo !== invoiceNo || orig.inDate !== inDate || orig.awb !== awb || orig.labDipStatus !== labDipStatus;
+        // Update the saved rows of this entry, then add new rows under the same invoice.
+        const receiptIds = e.receiptIds || {};
+        const changed = {};
+        if (String(e.invoiceNo || '') !== invoiceNo) changed.supplierInvoiceNo = invoiceNo;
+        if (String(e.shipType || '') !== shipType) changed.shipType = shipType;
+        if (String(e.port || '') !== port) changed.port = port;
+        if (String(e.awb || '') !== awb) changed.awb = awb;
+        if (String(e.pkg || '') !== pkg) changed.pkg = pkg;
+        if (toInput(e.atd) !== atd) changed.atd = atd;
+        if (toInput(e.eta) !== eta) changed.eta = eta;
+        if (String(e.labDipStatus || '') !== labDipStatus) changed.labDipStatus = labDipStatus;
+
         for (const r of rowsOfPo) {
           const receiptId = receiptIds[r.rowId];
           if (!receiptId) continue;
-          const payload = {};
-          if (headerChanged) {
-            if (orig.invoiceNo !== invoiceNo) payload.supplierInvoiceNo = invoiceNo;
-            if (orig.inDate !== inDate) payload.inDate = inDate;
-            if (orig.awb !== awb) payload.awb = awb;
-            if (orig.labDipStatus !== labDipStatus) payload.labDipStatus = labDipStatus;
-          }
-          const before = String(e.qtys?.[r.rowId] ?? '');
-          const now = String(qtyOf(e, r.rowId));
-          if (before !== now) payload.qty = Number(now);
+          const payload = { ...changed };
+          const before = String(e.expected?.[r.rowId] ?? '');
+          const now = String(expectedOf(e, r.rowId));
+          if (before !== now) payload.expectedQty = Number(now) || 0;
           if (Object.keys(payload).length) await send(`/bulk/receiving/${h.poId}/${receiptId}`, 'PATCH', payload);
         }
-        const newLines = rowsOfPo.filter((r) => !receiptIds[r.rowId] && qtyNum(r) > 0).map((r) => ({ rowId: r.rowId, qty: qtyNum(r) }));
-        if (newLines.length) await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, inDate, awb, labDipStatus, lines: newLines });
+        const newLines = rowsOfPo.filter((r) => !receiptIds[r.rowId] && expNum(r) > 0).map((r) => ({ rowId: r.rowId, expectedQty: expNum(r) }));
+        if (newLines.length) await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, ...header, lines: newLines });
       }
       dropDraft(e.entryId);
       if (e.isNew) setNewEntries((n) => n.filter((x) => x.entryId !== e.entryId));
@@ -354,9 +405,9 @@ function Tracking({ user }) {
 
   /* ---------- layout numbers ---------- */
   const poNos = allPos;
-  const wFixed = [...W_MAT, ...W_REQ, ...W_STOCK, ...W_RES];
+  const wFixed = [...FREEZE_COLS.map((c) => c.w), ...W_RES];
   const tableWidth = wFixed.reduce((n, w) => n + w, 0) + W_PO.reduce((n, w) => n + w, 0) + poNos.length * W_PONO + entries.length * W_ENTRY + W_ADD;
-  const totalCols = wFixed.length + W_PO.length + poNos.length + entries.length + 1;
+  const totalCols = FREEZE_COLS.length + W_PO.length + poNos.length + entries.length + 1 + W_RES.length;
 
   const select = (label, key, options, empty, disabled) => (
     <label className="w-48 text-xs font-medium text-zinc-700">
@@ -381,11 +432,21 @@ function Tracking({ user }) {
     </label>
   );
 
+  // data cell of a fixed left column (frozen when its header is clicked)
+  const fixedTd = (key, inner, cls = '') => {
+    const on = isPinned(key);
+    return (
+      <td key={key} style={on ? { position: 'sticky', left: pinLeft(key) } : undefined} className={`${td} ${on ? 'z-10' : ''} ${cls}`}>
+        {inner}
+      </td>
+    );
+  };
+
   return (
     <div className="text-zinc-900">
       <h2 className="text-lg font-semibold">MC Order Tracking (Bulk)</h2>
       <p className="text-xs text-zinc-500">
-        One sheet for the whole season: all styles, models and BOMs of the selected season with purchase orders, receiving entries and stock. Receiving entries are saved to the{' '}
+        One sheet for the whole season: all styles, models and BOMs of the selected season with purchase orders, receiving entries and stock. Enter the expected qty to receive here; the actual received qty comes automatically from the{' '}
         <Link href="/mc-material-receiving-store" className="text-teal-800 hover:underline">MC Material Receiving Store</Link>. Over-delivery is allowed and shown in red. Voiding is not allowed. Stock and PO quantities are managed on{' '}
         <Link href="/mc-purchase-order" className="text-teal-800 hover:underline">MC Purchase Orders</Link>.
       </p>
@@ -422,16 +483,24 @@ function Tracking({ user }) {
             <p className="text-xs text-zinc-500">
               <span className="font-semibold text-zinc-900">Tracking</span> · <span className="tabular-nums">{groups.length}</span> BOM{groups.length === 1 ? '' : 's'} · <span className="tabular-nums">{allRows.length}</span> materials · <span className="tabular-nums">{entries.length}</span> receiving entr{entries.length === 1 ? 'y' : 'ies'}
               {hasUnsaved ? ' · unsaved changes (use Save on the entry column)' : ''}
+              <span className="block text-[10px]">Click a column header to freeze or unfreeze it. Frozen columns stay visible when you scroll right.</span>
             </p>
-            <button type="button" onClick={addEntry} disabled={poNos.length === 0} title={poNos.length === 0 ? 'No purchase order for this season selection yet' : undefined} className={btnSecondary}>
-              <span className="inline-flex items-center gap-1"><Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add receiving entry</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {pins.length !== DEFAULT_PINS.length || pins.some((k) => !DEFAULT_PINS.includes(k)) ? (
+                <button type="button" onClick={() => { setPins(DEFAULT_PINS); try { localStorage.setItem(PIN_KEY, JSON.stringify(DEFAULT_PINS)); } catch {} }} className={`${btnSecondary} !py-0.5 !text-[10px]`}>
+                  Reset freeze
+                </button>
+              ) : null}
+              <button type="button" onClick={addEntry} disabled={poNos.length === 0} title={poNos.length === 0 ? 'No purchase order for this season selection yet' : undefined} className={btnSecondary}>
+                <span className="inline-flex items-center gap-1"><Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add receiving entry</span>
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto rounded-md border border-zinc-300 bg-white">
             <table className="table-fixed border-collapse text-left" style={{ width: tableWidth }}>
               <colgroup>
-                {wFixed.slice(0, W_MAT.length + W_REQ.length + W_STOCK.length).map((w, i) => <col key={`a${i}`} style={{ width: w }} />)}
+                {FREEZE_COLS.map((c) => <col key={c.key} style={{ width: c.w }} />)}
                 {poNos.map((p) => <col key={p.poId} style={{ width: W_PONO }} />)}
                 {W_PO.map((w, i) => <col key={`p${i}`} style={{ width: w }} />)}
                 {entries.map((e) => <col key={e.entryId} style={{ width: W_ENTRY }} />)}
@@ -441,19 +510,28 @@ function Tracking({ user }) {
               <thead>
                 {/* Excel row 13: the sections */}
                 <tr>
-                  <th colSpan={W_MAT.length} className={`${th} ${BANDS[0]} !text-xs`}>1. Material</th>
-                  <th colSpan={W_REQ.length} className={`${th} ${BANDS[1]} !text-xs`}>2. Requirement</th>
-                  <th colSpan={W_STOCK.length} className={`${th} ${BANDS[5]} !text-xs`}>Stock</th>
-                  <th colSpan={poNos.length + W_PO.length} className={`${th} ${BANDS[2]} !text-xs`}>3. Purchase (PO)</th>
-                  <th colSpan={entries.length + 1} className={`${th} ${BANDS[3]} !text-xs`}>4. Shipment &amp; receive</th>
-                  <th colSpan={W_RES.length} className={`${th} ${BANDS[4]} !text-xs`}>5. Store &amp; result</th>
+                  <th colSpan={W_MAT.length} className={`${th} ${BANDS[0]} !text-[10px]`}>1. Material</th>
+                  <th colSpan={W_REQ.length} className={`${th} ${BANDS[1]} !text-[10px]`}>2. Requirement</th>
+                  <th colSpan={W_STOCK.length} className={`${th} ${BANDS[5]} !text-[10px]`}>Stock</th>
+                  <th colSpan={poNos.length + W_PO.length} className={`${th} ${BANDS[2]} !text-[10px]`}>3. Purchase (PO)</th>
+                  <th colSpan={entries.length + 1} className={`${th} ${BANDS[3]} !text-[10px]`}>4. Shipment &amp; receive (Exp = expected · Act = actual auto)</th>
+                  <th colSpan={W_RES.length} className={`${th} ${BANDS[4]} !text-[10px]`}>5. Store &amp; result</th>
                 </tr>
                 <tr>
-                  <th className={`${th} sticky left-0 z-30`}>SL</th>
-                  <th className={`${th} sticky left-[36px] z-30`}>Material</th>
-                  {['Description', 'Article code', 'Color', 'Supplier', 'Unit'].map((l) => <th key={l} className={th}>{l}</th>)}
-                  {['Cons. / pc', 'Wastage %', 'Required Qty', 'Need to Order'].map((l) => <th key={l} className={th}>{l}</th>)}
-                  <th className={th}>Stock Qty</th>
+                  {FREEZE_COLS.map((c) => {
+                    const on = isPinned(c.key);
+                    return (
+                      <th
+                        key={c.key}
+                        onClick={() => togglePin(c.key)}
+                        title="Click to freeze or unfreeze this column"
+                        style={on ? { position: 'sticky', left: pinLeft(c.key) } : undefined}
+                        className={`${th} cursor-pointer select-none ${on ? 'z-30 !bg-teal-100 !text-teal-900' : ''}`}
+                      >
+                        {c.label}
+                      </th>
+                    );
+                  })}
                   {poNos.map((p) => <th key={p.poId} className={th} title={`${p.poNo}${p.supplier ? ` · ${p.supplier}` : ''} (order qty)`}>{p.poNo}</th>)}
                   {['PO Qty', 'Remaining to Order', 'PO Value ($)'].map((l) => <th key={l} className={th}>{l}</th>)}
 
@@ -465,10 +543,10 @@ function Tracking({ user }) {
                     return (
                       <th key={id} className={`border border-zinc-300 p-1 text-left align-top font-normal ${dirty ? 'bg-amber-50' : 'bg-teal-50'}`}>
                         <div className="flex items-center justify-between gap-1">
-                          <span className="whitespace-nowrap text-[11px] font-bold text-teal-900">Entry {e.no}</span>
+                          <span className="whitespace-nowrap text-[10px] font-bold text-teal-900">Entry {e.no}</span>
                           <span className="truncate text-[9px] font-bold text-zinc-600">{h.poId ? poNos.find((p) => p.poId === h.poId)?.poNo || h.poNo : ''}</span>
                         </div>
-                        <HF label="Invoice / PO">
+                        <HF label="PO/Inv">
                           <div className="min-w-0 space-y-0.5">
                             <select value={h.poId || ''} onChange={(ev) => setHead(id, 'poId', ev.target.value)} disabled={poLocked} aria-label="PO" className={hIn}>
                               <option value="">Select PO</option>
@@ -477,16 +555,33 @@ function Tracking({ user }) {
                             <input value={h.invoiceNo || ''} onChange={(ev) => setHead(id, 'invoiceNo', ev.target.value)} aria-label="Invoice no" placeholder="Invoice no" className={hIn} />
                           </div>
                         </HF>
-                        <HF label="AWB" title="BL / AWB No">
+                        <HF label="1 Mode" title="1. Shipment Mode">
+                          <select value={h.shipType || ''} onChange={(ev) => setHead(id, 'shipType', ev.target.value)} aria-label="Shipment mode" className={hIn}>
+                            {SHIP_MODES.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
+                          </select>
+                        </HF>
+                        <HF label="2 Port" title="2. Port">
+                          <input value={h.port || ''} onChange={(ev) => setHead(id, 'port', ev.target.value)} aria-label="Port" className={hIn} />
+                        </HF>
+                        <HF label="3 AWB" title="3. BL / AWB No">
                           <input value={h.awb || ''} onChange={(ev) => setHead(id, 'awb', ev.target.value)} aria-label="AWB" className={hIn} />
+                        </HF>
+                        <HF label="4 PKG" title="4. Packages (PKG)">
+                          <input value={h.pkg || ''} onChange={(ev) => setHead(id, 'pkg', ev.target.value)} aria-label="PKG" className={hIn} />
+                        </HF>
+                        <HF label="5 ATD" title="5. Actual Time of Departure">
+                          <input type="date" value={toInput(h.atd)} onChange={(ev) => setHead(id, 'atd', ev.target.value)} aria-label="ATD" className={`${hIn} tabular-nums`} />
+                        </HF>
+                        <HF label="6 ETA" title="6. Estimated Time of Arrival">
+                          <input type="date" value={toInput(h.eta)} onChange={(ev) => setHead(id, 'eta', ev.target.value)} aria-label="ETA" className={`${hIn} tabular-nums`} />
+                        </HF>
+                        <HF label="7 ATA" title="7. ATA (In Date) — automatic: the in date of the receipt saved in MC Material Receiving Store">
+                          <input readOnly value={toInput(h.inDate) || 'Auto'} aria-label="ATA (In date, auto)" className={`${hIn} bg-zinc-50 tabular-nums text-zinc-600`} />
                         </HF>
                         <HF label="Lab dip" title="Lab dip status">
                           <select value={h.labDipStatus || ''} onChange={(ev) => setHead(id, 'labDipStatus', ev.target.value)} aria-label="Lab dip status" className={hIn}>
                             {LAB_DIP.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
                           </select>
-                        </HF>
-                        <HF label="In Date" title="Arrived at factory">
-                          <input type="date" value={toInput(h.inDate)} onChange={(ev) => setHead(id, 'inDate', ev.target.value)} aria-label="In date" className={`${hIn} tabular-nums`} />
                         </HF>
                         <div className="mt-1 flex gap-1">
                           <button type="button" onClick={() => saveEntry(e, e.no)} disabled={!dirty || busy === id} className={`${btnPrimary} flex-1 !py-0.5 !text-[10px] !font-bold`}>
@@ -501,7 +596,7 @@ function Tracking({ user }) {
                             </button>
                           ) : null}
                         </div>
-                        <p className="mt-0.5 text-[9px] font-normal text-zinc-500">Saved to Bulk Store. Void not allowed.</p>
+                        <p className="mt-0.5 text-[9px] font-normal text-zinc-500">Actual qty comes from Bulk Store. Void not allowed.</p>
                       </th>
                     );
                   })}
@@ -526,12 +621,12 @@ function Tracking({ user }) {
                     <Fragment key={b.bomId}>
                       {/* Gap + group header: one style + model + season + BOM */}
                       <tr aria-hidden="true">
-                        <td colSpan={totalCols} className="h-4 border border-zinc-300 bg-zinc-200 p-0" />
+                        <td colSpan={totalCols} className="h-3 border border-zinc-300 bg-zinc-200 p-0" />
                       </tr>
                       <tr>
-                        <td colSpan={totalCols} className="border border-zinc-300 bg-teal-50 px-2 py-1 align-middle">
-                          <div className="sticky left-2 inline-flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-                            <span className="text-xs font-bold text-teal-900">{b.styleNo} / {b.modelCode} · {b.season}</span>
+                        <td colSpan={totalCols} className="border border-zinc-300 bg-teal-50 px-2 py-0.5 align-middle">
+                          <div className="sticky left-2 inline-flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px]">
+                            <span className="text-[11px] font-bold text-teal-900">{b.styleNo} / {b.modelCode} · {b.season}</span>
                             <span className="text-zinc-700"><span className="text-zinc-500">BOM</span> <span className="font-semibold">{b.bomNo}</span></span>
                             <span className="text-zinc-700"><span className="text-zinc-500">Buyer</span> {b.customer || '—'}</span>
                             <span className="text-zinc-700"><span className="text-zinc-500">Color</span> {b.colorName || '—'}</span>
@@ -549,7 +644,7 @@ function Tracking({ user }) {
                         <Fragment key={`${b.bomId}|${cat}`}>
                           <tr>
                             <td colSpan={totalCols} className="border border-zinc-300 bg-zinc-50 py-0.5">
-                              <span className="sticky left-2 inline-block px-2 text-xs font-semibold">
+                              <span className="sticky left-2 inline-block px-2 text-[11px] font-semibold">
                                 {cat} <span className="font-normal tabular-nums text-zinc-500">({items.length})</span>
                               </span>
                             </td>
@@ -559,19 +654,19 @@ function Tracking({ user }) {
                             const sl = bomRows.indexOf(r) + 1;
                             return (
                               <tr key={r.rowId} className="hover:bg-zinc-50/60">
-                                <td className={`${td} sticky left-0 z-10 bg-zinc-100 text-center tabular-nums text-zinc-500`}>{sl}</td>
-                                <td className={`${td} sticky left-[36px] z-10 bg-white font-medium`}>{r.materialName}</td>
-                                <td className={`${td} whitespace-pre-wrap text-zinc-700`}>{r.materialDescription || '—'}</td>
-                                <td className={td}>{r.articleCode || '—'}</td>
-                                <td className={td}>{r.materialColorName || '—'}</td>
-                                <td className={td}>{r.supplier || '—'}</td>
-                                <td className={td}>{r.unit}</td>
+                                {fixedTd('sl', sl, 'bg-zinc-100 text-center tabular-nums text-zinc-500')}
+                                {fixedTd('material', r.materialName, 'bg-white font-medium')}
+                                {fixedTd('description', r.materialDescription || '—', 'bg-white whitespace-pre-wrap text-zinc-700')}
+                                {fixedTd('article', r.articleCode || '—', 'bg-white')}
+                                {fixedTd('color', r.materialColorName || '—', 'bg-white')}
+                                {fixedTd('supplier', r.supplier || '—', 'bg-white')}
+                                {fixedTd('unit', r.unit, 'bg-white')}
 
-                                <td className={num}>{fmtQty(r.consumption)}</td>
-                                <td className={num}>{fmtQty(r.wastage)}</td>
-                                <td className={`${num} font-semibold`}>{fmtQty(r.requiredQty)}</td>
-                                <td className={`${num} font-semibold`}>{fmtQty(r.needQty)}</td>
-                                <td className={`${num} font-semibold text-amber-900`} title="Stock qty reserved from bulk stock on MC Purchase Orders">{fmtQty(r.stockQty)}</td>
+                                {fixedTd('cons', fmtQty(r.consumption), 'bg-white text-right tabular-nums')}
+                                {fixedTd('wastage', fmtQty(r.wastage), 'bg-white text-right tabular-nums')}
+                                {fixedTd('required', fmtQty(r.requiredQty), 'bg-white text-right tabular-nums font-semibold')}
+                                {fixedTd('need', fmtQty(r.needQty), 'bg-white text-right tabular-nums font-semibold')}
+                                {fixedTd('stock', <span title="Stock qty reserved from bulk stock on MC Purchase Orders">{fmtQty(r.stockQty)}</span>, 'bg-white text-right tabular-nums font-semibold text-amber-900')}
 
                                 {poNos.map((po) => {
                                   const hit = r.pos.find((p) => p.poId === po.poId);
@@ -593,20 +688,27 @@ function Tracking({ user }) {
                                   }
                                   const total = recvByPo(r, h.poId);
                                   const over = total > poQty + EPS;
+                                  const actual = actualOf(e, r.rowId);
                                   return (
-                                    <td key={e.entryId} className={`${td} p-0 ${over ? 'bg-red-50' : ''}`}>
+                                    <td key={e.entryId} className={`${td} p-0 align-top ${over ? 'bg-red-50' : ''}`}>
                                       <input
                                         type="number"
                                         min={0}
                                         step="any"
-                                        value={qtyOf(e, r.rowId)}
-                                        onChange={(ev) => setQty(e.entryId, r.rowId, ev.target.value)}
-                                        aria-label={`Entry ${e.no} qty of ${r.materialName}`}
-                                        title={`PO qty ${fmtQty(poQty)}${over ? ' · over-delivery (more than the PO qty)' : ''}`}
-                                        placeholder="0"
-                                        className={`${qtyIn} ${over ? 'text-red-700' : ''}`}
+                                        value={expectedOf(e, r.rowId)}
+                                        onChange={(ev) => setExp(e.entryId, r.rowId, ev.target.value)}
+                                        aria-label={`Entry ${e.no} expected qty of ${r.materialName}`}
+                                        title="Expected qty to receive (manual entry)"
+                                        placeholder="Exp"
+                                        className={qtyIn}
                                       />
-                                      {over ? <span className="block px-1 pb-0.5 text-[9px] font-bold text-red-700">Over by {fmtQty(round3(total - poQty))}</span> : null}
+                                      <span
+                                        title={`Actual received qty (auto from Bulk Material Receiving Store). PO qty ${fmtQty(poQty)}${over ? ' · over-delivery' : ''}`}
+                                        className={`block h-[16px] px-1 text-right text-[10px] font-semibold leading-[16px] tabular-nums ${over ? 'text-red-700' : actual > 0 ? 'text-teal-800' : 'text-zinc-400'}`}
+                                      >
+                                        {actual > 0 ? fmtQty(actual) : '—'}
+                                      </span>
+                                      {over ? <span className="block px-1 pb-0.5 text-[9px] font-bold leading-tight text-red-700">Over by {fmtQty(round3(total - poQty))}</span> : null}
                                     </td>
                                   );
                                 })}
@@ -618,7 +720,7 @@ function Tracking({ user }) {
                                 <td className={num}>{fmtQty(c.inHand)}</td>
                                 <td className={num}>{c.gmts === null ? '—' : fmtQty(c.gmts)}</td>
                                 <td className={td}>
-                                  <span title={STATUS_HELP[c.status]} className={`whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] ${STATUS_CLS[c.status]}`}>{c.status}</span>
+                                  <span title={STATUS_HELP[c.status]} className={`whitespace-nowrap rounded-md border px-1 py-0.5 text-[10px] ${STATUS_CLS[c.status]}`}>{c.status}</span>
                                 </td>
                               </tr>
                             );
@@ -631,9 +733,9 @@ function Tracking({ user }) {
               </tbody>
               <tfoot>
                 <tr className="bg-zinc-50 font-semibold">
-                  <td colSpan={W_MAT.length + W_REQ.length + W_STOCK.length + poNos.length + 2} className={`${td} text-right`}>TOTAL PO Value ($)</td>
+                  <td colSpan={FREEZE_COLS.length + poNos.length + 2} className={`${td} text-right`}>TOTAL PO Value ($)</td>
                   <td className={num}>{fmtMoney(totalValue)}</td>
-                  <td colSpan={totalCols - (W_MAT.length + W_REQ.length + W_STOCK.length + poNos.length + 3)} className={td} />
+                  <td colSpan={totalCols - (FREEZE_COLS.length + poNos.length + 3)} className={td} />
                 </tr>
               </tfoot>
             </table>

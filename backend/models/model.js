@@ -40,6 +40,8 @@ const LAB_DIP = ['', 'Validated', 'Not Validated', 'N/A', 'Pending'];
 const CATEGORIES = ['Fabric', 'Accessories', 'Print & Embroidery', 'Packing', 'Others'];
 const SHIPPING_TERMS = ['EXW', 'FOB', 'CFR', 'CIF', 'CPT', 'C&F'];
 const SHIP_TYPES = ['LCL', 'FCL', 'AIR', 'COURIER', 'TRUCK'];
+const SHIP_MODES = ['FCL', 'LCL', 'Air Freight', 'Courier', 'Sea-Air', 'Air-Sea', 'By Road', 'By Rail', 'Hand Carry', 'Break Bulk', 'Local Delivery'];
+const RECEIPT_SHIP_TYPES = [...new Set([...SHIP_TYPES, ...SHIP_MODES])];
 const PAYMENT_TERMS = ['BP', 'FOC', 'Cancel', 'LC 30', 'LC 45', 'LC 60', 'LC 90', 'LC Sight', 'SC 15', 'SC 30', 'SC 45', 'SC 60', 'SC 90', 'TT 120', 'TT 30', 'TT 60', 'TT 90', 'TT AD'];
 
 /* ---------- users ---------- */
@@ -235,7 +237,7 @@ const receiptSchema = sub({
   articleCode: { type: String, trim: true, default: '' },
   buyer: { type: String, trim: true, default: '' },
   supplierInvoiceNo: str(120),
-  shipType: { type: String, trim: true, enum: [...SHIP_TYPES, ''], default: '' },
+  shipType: { type: String, trim: true, enum: [...RECEIPT_SHIP_TYPES, ''], default: '' },
   port: str(120),
   pkg: str(120),
   inDate: date(),
@@ -473,6 +475,7 @@ module.exports = {
   SHIPPING_TERMS,
   PAYMENT_TERMS,
   SHIP_TYPES,
+  SHIP_MODES,
   userSchema,
   workSchema,
   styleSchema,
