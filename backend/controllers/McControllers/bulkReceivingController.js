@@ -209,13 +209,33 @@ async function createReceipts(req, res, next) {
     const lines = Array.isArray(req.body.lines)
       ? req.body.lines.filter((l) => Number(l.qty) > 0 || Number(l.expectedQty) > 0)
       : [];
-    if (!lines.length) throw new HttpError(400, 'Enter an expected or received quantity for at least one material.');
     if (lines.some((l) => Number(l.qty) > 0) && !inDateRaw) throw new HttpError(400, 'In date is required.');
 
     const invKey = supplierInvoiceNo.trim().toUpperCase();
     const batchId = crypto.randomUUID();
     const now = new Date();
     const by = whoIs(req.currentUser);
+
+    // Header-only save of an invoice that already exists for this PO (no quantity lines yet).
+    if (!lines.length) {
+      const sameInv = po.receipts.filter(
+        (r) => !r.voided && String(r.supplierInvoiceNo || '').trim().toUpperCase() === invKey
+      );
+      if (!sameInv.length) throw new HttpError(400, 'Enter an expected or received quantity for at least one material.');
+      for (const target of sameInv) {
+        if (shipType) target.shipType = shipType;
+        if (port) target.port = port;
+        if (pkg) target.pkg = pkg;
+        if (atd) target.atd = atd;
+        if (eta) target.eta = eta;
+        if (awb) target.awb = awb;
+        if (labDipStatus) target.labDipStatus = labDipStatus;
+        target.updatedAt = now;
+        target.updatedBy = by;
+      }
+      await po.save();
+      return res.status(201).json({ ok: true, count: 0, batchId });
+    }
     for (const l of lines) {
       const poLine = po.lines.find((x) => x.rowId === l.rowId);
       if (!poLine) throw new HttpError(400, 'A material does not belong to this PO.');

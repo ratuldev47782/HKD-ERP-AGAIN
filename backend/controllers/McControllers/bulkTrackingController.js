@@ -208,6 +208,75 @@ async function getTracking(req, res, next) {
   }
 }
 
+/**
+ * GET /bulk/tracking/invoice?poId=&invoiceNo=
+ * Received info of one PO + supplier invoice (Bulk Material Receiving Store).
+ * The Order Tracking page uses it to fill a new entry when the entered invoice
+ * no already exists for the selected PO.
+ */
+async function lookupInvoice(req, res, next) {
+  try {
+    const poId = String(req.query.poId || '');
+    const invoiceNo = String(req.query.invoiceNo || '').trim();
+    if (!invoiceNo || !DevelopmentPurchaseOrder.base.isValidObjectId(poId)) return res.json({ found: false });
+    const po = await DevelopmentPurchaseOrder.findById(poId).lean();
+    if (!po || po.orderType !== 'Bulk') return res.json({ found: false });
+    const invKey = invoiceNo.toUpperCase();
+    const receipts = (po.receipts || [])
+      .filter(
+        (r) =>
+          !r.voided &&
+          String(r.supplierInvoiceNo || '').trim().toUpperCase() === invKey &&
+          (Number(r.qty) > 0 || Number(r.expectedQty) > 0)
+      )
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    if (!receipts.length) return res.json({ found: false });
+
+    const qtys = {};
+    const expected = {};
+    let inDate = null;
+    let shipType = '';
+    let port = '';
+    let pkg = '';
+    let awb = '';
+    let atd = null;
+    let eta = null;
+    for (const r of receipts) {
+      const qty = Number(r.qty) || 0;
+      if (qty > 0) qtys[r.rowId] = round3((qtys[r.rowId] || 0) + qty);
+      expected[r.rowId] = Math.max(Number(expected[r.rowId]) || 0, Number(r.expectedQty) || 0);
+      const d = receiptDate(r);
+      if (d && (!inDate || new Date(d) > new Date(inDate))) inDate = d;
+      if (r.shipType) shipType = r.shipType;
+      if (r.port) port = r.port;
+      if (r.pkg) pkg = r.pkg;
+      if (r.awb) awb = r.awb;
+      if (r.atd) atd = r.atd;
+      if (r.eta) eta = r.eta;
+    }
+    res.json({
+      found: true,
+      entry: {
+        poId,
+        poNo: po.poNo,
+        supplier: po.supplier || '',
+        invoiceNo,
+        shipType,
+        port,
+        pkg,
+        awb,
+        atd: atd ? new Date(atd).toISOString() : null,
+        eta: eta ? new Date(eta).toISOString() : null,
+        inDate: inDate ? new Date(inDate).toISOString() : null,
+        qtys,
+        expected,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 function readChanges(changes = {}) {
   const out = {};
   for (const k of TEXT) {
@@ -272,4 +341,4 @@ async function saveTrackingRow(req, res, next) {
   }
 }
 
-module.exports = { listTrackingOptions, getTracking, saveTrackingRow };
+module.exports = { listTrackingOptions, getTracking, lookupInvoice, saveTrackingRow };

@@ -32,7 +32,6 @@ const BANDS = [
 
 const API = `${API_URL}/api`;
 const CATEGORIES = ['Fabric', 'Accessories', 'Print & Embroidery', 'Packing', 'Others'];
-const LAB_DIP = ['', 'Validated', 'Not Validated', 'N/A', 'Pending'];
 const SHIP_MODES = ['', 'FCL', 'LCL', 'Air Freight', 'Courier', 'Sea-Air', 'Air-Sea', 'By Road', 'By Rail', 'Hand Carry', 'Break Bulk', 'Local Delivery'];
 const EPS = 0.0005;
 
@@ -57,7 +56,8 @@ const W_STOCK = FREEZE_COLS.slice(11).map((c) => c.w);
 const W_PONO = 95; // one column per PO number
 const W_PO = [62, 70, 76]; // PO qty, Remaining, PO value
 const W_RES = [66, 76, 66, 70, 60, 80]; // Total received, Last in-house, Balance, In hand, Gmts possible, Status
-const W_ENTRY = 134;
+const W_EXP = 66;
+const W_ACT = 66;
 const W_ADD = 58;
 const DEFAULT_PINS = ['sl', 'material'];
 const PIN_KEY = 'bulk-tracking-freeze';
@@ -125,6 +125,7 @@ function Tracking({ user }) {
   // receiving entry edits (shared by all BOMs of the sheet)
   const [drafts, setDrafts] = useState({}); // entryId -> { h: header edits, exp: expected qty edits }
   const [newEntries, setNewEntries] = useState([]); // entries not saved yet
+  const [found, setFound] = useState({}); // new entryId -> received info loaded by PO + invoice no
   const [busy, setBusy] = useState(null);
 
   const call = useCallback(
@@ -271,7 +272,7 @@ function Tracking({ user }) {
     return v === undefined || v === null ? '' : String(v);
   };
   // actual received qty: automatic, from the saved receipts in the Bulk Material Receiving Store
-  const actualOf = (e, rowId) => Number(e.qtys?.[rowId]) || 0;
+  const actualOf = (e, rowId) => Number(e.qtys?.[rowId] ?? found[e.entryId]?.qtys?.[rowId]) || 0;
 
   const setHead = (id, key, val) =>
     setDrafts((d) => ({ ...d, [id]: { h: { ...(d[id]?.h || {}), [key]: val }, exp: d[id]?.exp || {} } }));
@@ -288,9 +289,48 @@ function Tracking({ user }) {
     const id = `new-${Date.now()}`;
     setNewEntries((n) => [
       ...n,
-      { entryId: id, poId: '', poNo: '', invoiceNo: '', shipType: '', port: '', awb: '', pkg: '', atd: '', eta: '', labDipStatus: '', inDate: null, qtys: {}, expected: {} },
+      { entryId: id, poId: '', poNo: '', invoiceNo: '', shipType: '', port: '', awb: '', pkg: '', atd: '', eta: '', inDate: null, qtys: {}, expected: {} },
     ]);
   };
+
+  // PO + invoice no already received in the Bulk Material Receiving Store? Load that info.
+  const lookupInvoice = useCallback(
+    async (id, poId, invoiceNo) => {
+      const inv = String(invoiceNo || '').trim();
+      if (!poId || !inv) return;
+      try {
+        const d = await call(`/bulk/tracking/invoice?poId=${encodeURIComponent(poId)}&invoiceNo=${encodeURIComponent(inv)}`);
+        if (!d.found) return;
+        const f = d.entry;
+        setFound((cur) => ({ ...cur, [id]: { qtys: f.qtys || {}, expected: f.expected || {} } }));
+        setDrafts((cur) => {
+          const prev = cur[id] || { h: {}, exp: {} };
+          const expPatch = {};
+          Object.entries(f.expected || {}).forEach(([rowId, v]) => {
+            if (!(rowId in prev.exp)) expPatch[rowId] = String(v);
+          });
+          return {
+            ...cur,
+            [id]: {
+              h: {
+                ...prev.h,
+                shipType: f.shipType || '',
+                port: f.port || '',
+                awb: f.awb || '',
+                pkg: f.pkg || '',
+                atd: toInput(f.atd),
+                eta: toInput(f.eta),
+                inDate: f.inDate || null,
+              },
+              exp: { ...prev.exp, ...expPatch },
+            },
+          };
+        });
+        setMessage({ type: 'ok', text: `Received info of invoice ${inv} loaded from the Bulk Material Receiving Store.` });
+      } catch {}
+    },
+    [call]
+  );
 
   // total actual received qty of a BOM row on entries of one PO
   const recvByPo = (row, poId) =>
@@ -341,7 +381,6 @@ function Tracking({ user }) {
     const port = String(h.port || '').trim();
     const pkg = String(h.pkg || '').trim();
     const shipType = h.shipType || '';
-    const labDipStatus = h.labDipStatus || '';
 
     const rowsOfPo = allRows.filter((r) => r.pos.some((p) => p.poId === h.poId));
     const expNum = (r) => {
@@ -352,14 +391,13 @@ function Tracking({ user }) {
       const q = expNum(r);
       if (!Number.isFinite(q) || q < 0) return setMessage({ type: 'error', text: `${r.materialName}: enter a valid expected quantity.` });
     }
-    const header = { shipType, port, awb, pkg, atd: atd || '', eta: eta || '', labDipStatus };
+    const header = { shipType, port, awb, pkg, atd: atd || '', eta: eta || '' };
 
     setBusy(e.entryId);
     setMessage(null);
     try {
       if (e.isNew) {
         const lines = rowsOfPo.filter((r) => expNum(r) > 0).map((r) => ({ rowId: r.rowId, expectedQty: expNum(r) }));
-        if (!lines.length) return setMessage({ type: 'error', text: `Entry ${no}: enter an expected quantity for at least one material.` });
         await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, ...header, lines });
       } else {
         // Update the saved rows of this entry, then add new rows under the same invoice.
@@ -372,7 +410,6 @@ function Tracking({ user }) {
         if (String(e.pkg || '') !== pkg) changed.pkg = pkg;
         if (toInput(e.atd) !== atd) changed.atd = atd;
         if (toInput(e.eta) !== eta) changed.eta = eta;
-        if (String(e.labDipStatus || '') !== labDipStatus) changed.labDipStatus = labDipStatus;
 
         for (const r of rowsOfPo) {
           const receiptId = receiptIds[r.rowId];
@@ -387,7 +424,14 @@ function Tracking({ user }) {
         if (newLines.length) await send('/bulk/receiving', 'POST', { poId: h.poId, supplierInvoiceNo: invoiceNo, ...header, lines: newLines });
       }
       dropDraft(e.entryId);
-      if (e.isNew) setNewEntries((n) => n.filter((x) => x.entryId !== e.entryId));
+      if (e.isNew) {
+        setNewEntries((n) => n.filter((x) => x.entryId !== e.entryId));
+        setFound((f) => {
+          const next = { ...f };
+          delete next[e.entryId];
+          return next;
+        });
+      }
       setMessage({ type: 'ok', text: `Receiving entry ${no} saved (${allPos.find((p) => p.poId === h.poId)?.poNo || h.poNo}).` });
       await load();
     } catch (err) {
@@ -401,13 +445,28 @@ function Tracking({ user }) {
     if (!e.isNew) return setMessage({ type: 'error', text: 'Voiding a received entry is not allowed.' });
     setNewEntries((n) => n.filter((x) => x.entryId !== e.entryId));
     dropDraft(e.entryId);
+    setFound((f) => {
+      const next = { ...f };
+      delete next[e.entryId];
+      return next;
+    });
+  };
+
+  // change a header field of a new entry; a matching PO + invoice no loads the received info
+  const changeHead = (e, key, val) => {
+    const cur = head(e);
+    setHead(e.entryId, key, val);
+    if (!e.isNew) return;
+    const poId = key === 'poId' ? val : cur.poId;
+    const inv = key === 'invoiceNo' ? val : cur.invoiceNo;
+    if (poId && String(inv || '').trim()) lookupInvoice(e.entryId, poId, inv);
   };
 
   /* ---------- layout numbers ---------- */
   const poNos = allPos;
   const wFixed = [...FREEZE_COLS.map((c) => c.w), ...W_RES];
-  const tableWidth = wFixed.reduce((n, w) => n + w, 0) + W_PO.reduce((n, w) => n + w, 0) + poNos.length * W_PONO + entries.length * W_ENTRY + W_ADD;
-  const totalCols = FREEZE_COLS.length + W_PO.length + poNos.length + entries.length + 1 + W_RES.length;
+  const tableWidth = wFixed.reduce((n, w) => n + w, 0) + W_PO.reduce((n, w) => n + w, 0) + poNos.length * W_PONO + entries.length * (W_EXP + W_ACT) + W_ADD;
+  const totalCols = FREEZE_COLS.length + W_PO.length + poNos.length + entries.length * 2 + 1 + W_RES.length;
 
   const select = (label, key, options, empty, disabled) => (
     <label className="w-48 text-xs font-medium text-zinc-700">
@@ -503,19 +562,24 @@ function Tracking({ user }) {
                 {FREEZE_COLS.map((c) => <col key={c.key} style={{ width: c.w }} />)}
                 {poNos.map((p) => <col key={p.poId} style={{ width: W_PONO }} />)}
                 {W_PO.map((w, i) => <col key={`p${i}`} style={{ width: w }} />)}
-                {entries.map((e) => <col key={e.entryId} style={{ width: W_ENTRY }} />)}
+                {entries.map((e) => (
+                  <Fragment key={e.entryId}>
+                    <col style={{ width: W_EXP }} />
+                    <col style={{ width: W_ACT }} />
+                  </Fragment>
+                ))}
                 <col style={{ width: W_ADD }} />
                 {W_RES.map((w, i) => <col key={`r${i}`} style={{ width: w }} />)}
               </colgroup>
               <thead>
                 {/* Excel row 13: the sections */}
                 <tr>
-                  <th colSpan={W_MAT.length} className={`${th} ${BANDS[0]} !text-[10px]`}>1. Material</th>
-                  <th colSpan={W_REQ.length} className={`${th} ${BANDS[1]} !text-[10px]`}>2. Requirement</th>
+                  <th colSpan={W_MAT.length} className={`${th} ${BANDS[0]} !text-[10px]`}>Material</th>
+                  <th colSpan={W_REQ.length} className={`${th} ${BANDS[1]} !text-[10px]`}>Requirement</th>
                   <th colSpan={W_STOCK.length} className={`${th} ${BANDS[5]} !text-[10px]`}>Stock</th>
-                  <th colSpan={poNos.length + W_PO.length} className={`${th} ${BANDS[2]} !text-[10px]`}>3. Purchase (PO)</th>
-                  <th colSpan={entries.length + 1} className={`${th} ${BANDS[3]} !text-[10px]`}>4. Shipment &amp; receive (Exp = expected · Act = actual auto)</th>
-                  <th colSpan={W_RES.length} className={`${th} ${BANDS[4]} !text-[10px]`}>5. Store &amp; result</th>
+                  <th colSpan={poNos.length + W_PO.length} className={`${th} ${BANDS[2]} !text-[10px]`}>Purchase (PO)</th>
+                  <th colSpan={entries.length * 2 + 1} className={`${th} ${BANDS[3]} !text-[10px]`}>Shipment &amp; receive (Exp = expected · Act = actual auto)</th>
+                  <th colSpan={W_RES.length} className={`${th} ${BANDS[4]} !text-[10px]`}>Store &amp; result</th>
                 </tr>
                 <tr>
                   {FREEZE_COLS.map((c) => {
@@ -541,47 +605,42 @@ function Tracking({ user }) {
                     const dirty = e.isNew || Boolean(drafts[id]);
                     const poLocked = !e.isNew;
                     return (
-                      <th key={id} className={`border border-zinc-300 p-1 text-left align-top font-normal ${dirty ? 'bg-amber-50' : 'bg-teal-50'}`}>
+                      <th key={id} colSpan={2} className={`border border-zinc-300 p-1 text-left align-top font-normal ${dirty ? 'bg-amber-50' : 'bg-teal-50'}`}>
                         <div className="flex items-center justify-between gap-1">
                           <span className="whitespace-nowrap text-[10px] font-bold text-teal-900">Entry {e.no}</span>
                           <span className="truncate text-[9px] font-bold text-zinc-600">{h.poId ? poNos.find((p) => p.poId === h.poId)?.poNo || h.poNo : ''}</span>
                         </div>
                         <HF label="PO/Inv">
                           <div className="min-w-0 space-y-0.5">
-                            <select value={h.poId || ''} onChange={(ev) => setHead(id, 'poId', ev.target.value)} disabled={poLocked} aria-label="PO" className={hIn}>
+                            <select value={h.poId || ''} onChange={(ev) => changeHead(e, 'poId', ev.target.value)} disabled={poLocked} aria-label="PO" className={hIn}>
                               <option value="">Select PO</option>
                               {poNos.map((p) => <option key={p.poId} value={p.poId}>{p.poNo} · {p.supplier}</option>)}
                             </select>
-                            <input value={h.invoiceNo || ''} onChange={(ev) => setHead(id, 'invoiceNo', ev.target.value)} aria-label="Invoice no" placeholder="Invoice no" className={hIn} />
+                            <input value={h.invoiceNo || ''} onChange={(ev) => changeHead(e, 'invoiceNo', ev.target.value)} aria-label="Invoice no" placeholder="Invoice no" className={hIn} />
                           </div>
                         </HF>
-                        <HF label="1 Mode" title="1. Shipment Mode">
+                        <HF label="Mode" title="Shipment Mode">
                           <select value={h.shipType || ''} onChange={(ev) => setHead(id, 'shipType', ev.target.value)} aria-label="Shipment mode" className={hIn}>
                             {SHIP_MODES.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
                           </select>
                         </HF>
-                        <HF label="2 Port" title="2. Port">
+                        <HF label="Port" title="Port">
                           <input value={h.port || ''} onChange={(ev) => setHead(id, 'port', ev.target.value)} aria-label="Port" className={hIn} />
                         </HF>
-                        <HF label="3 AWB" title="3. BL / AWB No">
+                        <HF label="AWB" title="BL / AWB No">
                           <input value={h.awb || ''} onChange={(ev) => setHead(id, 'awb', ev.target.value)} aria-label="AWB" className={hIn} />
                         </HF>
-                        <HF label="4 PKG" title="4. Packages (PKG)">
+                        <HF label="PKG" title="Packages (PKG)">
                           <input value={h.pkg || ''} onChange={(ev) => setHead(id, 'pkg', ev.target.value)} aria-label="PKG" className={hIn} />
                         </HF>
-                        <HF label="5 ATD" title="5. Actual Time of Departure">
+                        <HF label="ATD" title="Actual Time of Departure">
                           <input type="date" value={toInput(h.atd)} onChange={(ev) => setHead(id, 'atd', ev.target.value)} aria-label="ATD" className={`${hIn} tabular-nums`} />
                         </HF>
-                        <HF label="6 ETA" title="6. Estimated Time of Arrival">
+                        <HF label="ETA" title="Estimated Time of Arrival">
                           <input type="date" value={toInput(h.eta)} onChange={(ev) => setHead(id, 'eta', ev.target.value)} aria-label="ETA" className={`${hIn} tabular-nums`} />
                         </HF>
-                        <HF label="7 ATA" title="7. ATA (In Date) — automatic: the in date of the receipt saved in MC Material Receiving Store">
+                        <HF label="ATA" title="ATA (In Date) — automatic: the in date of the receipt saved in MC Material Receiving Store">
                           <input readOnly value={toInput(h.inDate) || 'Auto'} aria-label="ATA (In date, auto)" className={`${hIn} bg-zinc-50 tabular-nums text-zinc-600`} />
-                        </HF>
-                        <HF label="Lab dip" title="Lab dip status">
-                          <select value={h.labDipStatus || ''} onChange={(ev) => setHead(id, 'labDipStatus', ev.target.value)} aria-label="Lab dip status" className={hIn}>
-                            {LAB_DIP.map((o) => <option key={o} value={o}>{o || '—'}</option>)}
-                          </select>
                         </HF>
                         <div className="mt-1 flex gap-1">
                           <button type="button" onClick={() => saveEntry(e, e.no)} disabled={!dirty || busy === id} className={`${btnPrimary} flex-1 !py-0.5 !text-[10px] !font-bold`}>
@@ -597,6 +656,10 @@ function Tracking({ user }) {
                           ) : null}
                         </div>
                         <p className="mt-0.5 text-[9px] font-normal text-zinc-500">Actual qty comes from Bulk Store. Void not allowed.</p>
+                        <div className="mt-0.5 grid grid-cols-2 gap-px border-t border-zinc-300 pt-0.5 text-center text-[9px] font-bold text-zinc-700">
+                          <span title="Expected qty to receive — type it here at any time">Expected</span>
+                          <span title="Actual received qty — automatic from the Bulk Material Receiving Store">Actual</span>
+                        </div>
                       </th>
                     );
                   })}
@@ -684,32 +747,41 @@ function Tracking({ user }) {
                                   const h = head(e);
                                   const poQty = r.pos.find((p) => p.poId === h.poId)?.qty;
                                   if (!h.poId || poQty === undefined) {
-                                    return <td key={e.entryId} className={`${td} bg-zinc-50 text-center text-zinc-300`}>–</td>;
+                                    return (
+                                      <Fragment key={e.entryId}>
+                                        <td className={`${td} bg-zinc-50 text-center text-zinc-300`}>–</td>
+                                        <td className={`${td} bg-zinc-50 text-center text-zinc-300`}>–</td>
+                                      </Fragment>
+                                    );
                                   }
                                   const total = recvByPo(r, h.poId);
                                   const over = total > poQty + EPS;
                                   const actual = actualOf(e, r.rowId);
                                   return (
-                                    <td key={e.entryId} className={`${td} p-0 align-top ${over ? 'bg-red-50' : ''}`}>
-                                      <input
-                                        type="number"
-                                        min={0}
-                                        step="any"
-                                        value={expectedOf(e, r.rowId)}
-                                        onChange={(ev) => setExp(e.entryId, r.rowId, ev.target.value)}
-                                        aria-label={`Entry ${e.no} expected qty of ${r.materialName}`}
-                                        title="Expected qty to receive (manual entry)"
-                                        placeholder="Exp"
-                                        className={qtyIn}
-                                      />
-                                      <span
-                                        title={`Actual received qty (auto from Bulk Material Receiving Store). PO qty ${fmtQty(poQty)}${over ? ' · over-delivery' : ''}`}
-                                        className={`block h-[16px] px-1 text-right text-[10px] font-semibold leading-[16px] tabular-nums ${over ? 'text-red-700' : actual > 0 ? 'text-teal-800' : 'text-zinc-400'}`}
-                                      >
-                                        {actual > 0 ? fmtQty(actual) : '—'}
-                                      </span>
-                                      {over ? <span className="block px-1 pb-0.5 text-[9px] font-bold leading-tight text-red-700">Over by {fmtQty(round3(total - poQty))}</span> : null}
-                                    </td>
+                                    <Fragment key={e.entryId}>
+                                      <td className={`${td} p-0 align-middle ${over ? 'bg-red-50' : ''}`}>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="any"
+                                          value={expectedOf(e, r.rowId)}
+                                          onChange={(ev) => setExp(e.entryId, r.rowId, ev.target.value)}
+                                          aria-label={`Entry ${e.no} expected qty of ${r.materialName}`}
+                                          title="Expected qty to receive (manual entry, can be changed at any time)"
+                                          placeholder="—"
+                                          className={`${qtyIn} h-[20px] border-b-0 border-r border-zinc-300 px-1`}
+                                        />
+                                      </td>
+                                      <td className={`${td} p-0 align-middle ${over ? 'bg-red-50' : ''}`}>
+                                        <span
+                                          title={`Actual received qty (auto from Bulk Material Receiving Store). PO qty ${fmtQty(poQty)}${over ? ' · over-delivery' : ''}`}
+                                          className={`block h-[20px] px-1 text-right text-[10px] font-semibold leading-[20px] tabular-nums ${over ? 'text-red-700' : actual > 0 ? 'text-teal-800' : 'text-zinc-400'}`}
+                                        >
+                                          {actual > 0 ? fmtQty(actual) : '—'}
+                                        </span>
+                                        {over ? <span className="block px-1 pb-0.5 text-[9px] font-bold leading-tight text-red-700">Over by {fmtQty(round3(total - poQty))}</span> : null}
+                                      </td>
+                                    </Fragment>
                                   );
                                 })}
                                 <td className={`${td} bg-zinc-50`} />
