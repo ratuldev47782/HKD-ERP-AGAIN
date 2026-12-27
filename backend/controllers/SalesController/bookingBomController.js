@@ -31,9 +31,16 @@
 
 const crypto = require('crypto');
 
-const { SalesStyle, DevelopmentBom } = require('../../models/model');
+const { SalesStyle, DevelopmentBom, DevelopmentPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { norm, round3, orderedByRow } = require('../DevelopmentControllers/requirements');
+const { norm, round3 } = require('../DevelopmentControllers/requirements');
+const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
+
+/** Sales BOM rows are bought on Bulk (MC) POs: rowId -> { qty: PO qty, stock: booked from stock }. */
+async function orderedByRow(rowIds) {
+  const [qty, stock] = await Promise.all([orderedByRowBulk(rowIds), adjustedByRowBulk(rowIds)]);
+  return new Map(rowIds.map((id) => [id, { qty: qty.get(id) || 0, stock: stock.get(id) || 0 }]));
+}
 
 const ROW_FIELDS = [
   'category',
@@ -69,7 +76,8 @@ function toBom(b, ordered = new Map()) {
     const consumption = Number(r.consumption) || 0;
     const wastage = Number(r.wastage) || 0;
     const requiredQty = round3(consumption * qty * (1 + wastage / 100));
-    const orderedQty = ordered.get(r.rowId) || 0;
+    const orderedQty = ordered.get(r.rowId)?.qty || 0;
+    const bookedQty = ordered.get(r.rowId)?.stock || 0;
     return {
       ...r,
       unitPrice,
@@ -77,7 +85,8 @@ function toBom(b, ordered = new Map()) {
       wastage,
       requiredQty,
       orderedQty,
-      remainingQty: round3(requiredQty - orderedQty),
+      bookedQty,
+      remainingQty: round3(requiredQty - orderedQty - bookedQty),
       totalPrice: money(unitPrice, consumption, wastage, qty),
     };
   });
@@ -273,6 +282,44 @@ function readRows(body, oldRows, allowConsumption = false) {
 }
 
 /** PUT /api/sales/boms/:bomId  { rows } */
+async function rowsOnPo(rowIds) {
+  const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active', 'lines.rowId': { $in: rowIds } })
+    .select('poNo lines.rowId')
+    .lean();
+  const out = new Map();
+  pos.forEach((po) => po.lines.forEach((l) => rowIds.includes(l.rowId) && out.set(l.rowId, po.poNo)));
+  return out;
+}
+
+async function checkBomChange(before, after) {
+  const used = await rowsOnPo(before.map((r) => r.rowId));
+  for (const old of before) {
+    const poNo = used.get(old.rowId);
+    if (!poNo) continue;
+    const now = after.find((r) => r.rowId === old.rowId);
+    if (!now) throw new HttpError(409, `"${old.materialName}" is on ${poNo}. Cancel or delete that PO before you remove this row.`);
+    if (['articleCode', 'unit', 'supplier'].some((k) => norm(now[k]) !== norm(old[k]))) {
+      throw new HttpError(409, `"${old.materialName}" is on ${poNo}. Its article code, unit and supplier cannot be changed.`);
+    }
+  }
+
+  const changed = after.filter((r) => {
+    const old = before.find((o) => o.rowId === r.rowId);
+    return norm(r.articleCode) && (!old || norm(old.articleCode) !== norm(r.articleCode) || norm(old.unit) !== norm(r.unit));
+  });
+  if (!changed.length) return;
+  const exact = (v) => new RegExp(`^${String(v).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  const styles = await SalesStyle.find({ 'boms.rows.articleCode': { $in: changed.map((r) => exact(r.articleCode)) } })
+    .select('boms.rows.rowId boms.rows.articleCode boms.rows.unit')
+    .lean();
+  const mine = new Set(before.map((r) => r.rowId));
+  const others = styles.flatMap((s) => s.boms.flatMap((b) => b.rows)).filter((r) => !mine.has(r.rowId));
+  for (const r of changed) {
+    const clash = [...others, ...after].find((o) => norm(o.articleCode) === norm(r.articleCode) && norm(o.unit) !== norm(r.unit));
+    if (clash) throw new HttpError(400, `Article code ${r.articleCode} is already used with unit ${clash.unit}. Use the same unit.`);
+  }
+}
+
 async function saveBom(req, res, next) {
   try {
     const { style, bom } = await findBom(req.params.bomId);
@@ -282,7 +329,10 @@ async function saveBom(req, res, next) {
     }
 
     const isFirstBom = style.boms.length > 0 && String(style.boms[0]._id) === String(bom._id);
-    bom.rows = readRows(req.body || {}, bom.rows, !isFirstBom);
+    const before = bom.rows.map((r) => r.toObject());
+    const after = readRows(req.body || {}, bom.rows, !isFirstBom);
+    await checkBomChange(before, after);
+    bom.rows = after;
     await style.save();
 
     res.json({ bom: await bomWithCalcs(bom) });
@@ -319,6 +369,11 @@ async function deleteBom(req, res, next) {
 
     if (bom.status === 'CAD') {
       throw new HttpError(409, 'This BOM is with CAD, so it cannot be deleted. Wait until CAD sends it back.');
+    }
+
+    const used = await rowsOnPo(bom.rows.map((r) => r.rowId));
+    if (used.size) {
+      throw new HttpError(409, `This BOM has materials on ${[...new Set(used.values())].join(', ')}. Cancel or delete the PO first.`);
     }
 
     await bom.deleteOne();

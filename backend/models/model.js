@@ -356,7 +356,7 @@ salesStyleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true }
 /* ---------- Development material stock ---------- */
 const stockLedgerSchema = sub({
   entryId: { type: String, required: true },
-  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in', 'Requisition'], required: true },
+  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in', 'Requisition', 'Issue'], required: true },
   bucket: { type: String, enum: ['Own', 'Released', ''], default: '' },
   qty: { type: Number, required: true },
   at: { type: Date, default: Date.now },
@@ -390,6 +390,7 @@ const bulkMaterialStockSchema = new Schema(
     articleCode: req(80, UP),
     receivedQty: num({ min: 0 }),
     reservedQty: num({ min: 0 }),
+    issuedQty: num({ min: 0 }), // used in production, never free again
     releasedUsedQty: num({ min: 0 }), // reserved by POs of any season after the season is ended (free stock)
     ledger: { type: [stockLedgerSchema], default: [] },
   },

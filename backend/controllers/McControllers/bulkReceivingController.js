@@ -14,7 +14,7 @@
  */
 
 const crypto = require('crypto');
-const { DevelopmentPurchaseOrder } = require('../../models/model');
+const { DevelopmentPurchaseOrder, BulkMaterialStock } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('../DevelopmentControllers/requirements');
 const bulkStock = require('./bulkStockController');
@@ -85,7 +85,7 @@ async function listReceivablePos(req, res, next) {
     const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active' })
       .select('poNo customer supplier orderDate lines.rowId lines.bomNo lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts')
       .sort({ createdAt: -1 })
-      .limit(300)
+      
       .lean();
     res.json({
       pos: pos
@@ -95,9 +95,14 @@ async function listReceivablePos(req, res, next) {
           for (const r of po.receipts || []) {
             if (r.voided) continue;
             const key = String(r.supplierInvoiceNo || '').trim().toUpperCase();
-            if (!key || entries.has(key)) continue;
+            if (!key) continue;
+            if (entries.has(key)) {
+              if (Number(r.qty) > 0) entries.get(key).rows.push(r.rowId);
+              continue;
+            }
             entries.set(key, {
               invoiceNo: r.supplierInvoiceNo,
+              rows: Number(r.qty) > 0 ? [r.rowId] : [],
               inDate: r.ata || r.inDate || null,
               ata: r.ata || null,
               awb: r.awb || '',
@@ -258,7 +263,7 @@ async function createReceipts(req, res, next) {
           target.history.push({ at: now, by: by.username, action: 'Created', qty: totalQty, supplierInvoiceNo, inDate: target.inDate });
         }
         if (exp !== null) target.expectedQty = exp;
-        else if (!(Number(target.expectedQty) > 0)) target.expectedQty = poLine.qty;
+        else if (!(Number(target.expectedQty) > 0)) target.expectedQty = target.qty;
         if (shipType) target.shipType = shipType;
         if (port) target.port = port;
         if (pkg) target.pkg = pkg;
@@ -289,7 +294,7 @@ async function createReceipts(req, res, next) {
         ata: qty > 0 ? inDateRaw : null,
         awb,
         labDipStatus,
-        expectedQty: exp !== null ? exp : poLine.qty,
+        expectedQty: exp !== null ? exp : qty,
         qty,
         createdAt: now,
         createdBy: by,
@@ -312,6 +317,7 @@ async function updateReceipt(req, res, next) {
     const r = po.receipts.find((x) => x.receiptId === req.params.receiptId);
     if (!r) throw new HttpError(404, 'Receiving entry not found.');
     if (r.voided) throw new HttpError(409, 'A voided entry cannot be edited.');
+    const oldInvoice = String(r.supplierInvoiceNo || '').trim().toUpperCase();
 
     if (req.body.supplierInvoiceNo !== undefined) {
       const inv = String(req.body.supplierInvoiceNo).trim();
@@ -322,7 +328,21 @@ async function updateReceipt(req, res, next) {
       r.inDate = readDate(req.body.inDate, 'In date');
       if (Number(r.qty) > 0) r.ata = r.inDate; // ATA (in date) is automatic
     }
-    if (req.body.qty !== undefined) r.qty = validQty(req.body.qty);
+    if (req.body.qty !== undefined) {
+      const newQty = validQty(req.body.qty);
+      const less = round3((Number(r.qty) || 0) - newQty);
+      if (less > EPS) {
+        const key = (v) => String(v || '').trim().toUpperCase();
+        await bulkStock.syncStockFromReceipts();
+        const d = await BulkMaterialStock.findOne({
+          styleNo: key(r.styleNo), modelCode: key(r.modelCode), season: key(r.season), articleCode: key(r.articleCode),
+        }).select('-ledger').lean();
+        if (d && bulkStock.leftOf(d) - less < -EPS) {
+          throw new HttpError(409, `Cannot reduce by ${less}: only ${Math.max(bulkStock.leftOf(d), 0)} of this stock is not yet booked or used.`);
+        }
+      }
+      r.qty = newQty;
+    }
     if (req.body.awb !== undefined) r.awb = String(req.body.awb || '').trim().slice(0, 120);
     if (req.body.labDipStatus !== undefined) r.labDipStatus = readLabDip(req.body.labDipStatus);
     if (req.body.shipType !== undefined) r.shipType = readMode(req.body.shipType);
@@ -332,6 +352,15 @@ async function updateReceipt(req, res, next) {
     if (req.body.eta !== undefined) r.eta = readOptDate(req.body.eta, 'ETA');
     if (req.body.expectedQty !== undefined) r.expectedQty = readExpected(req.body.expectedQty);
     if (Number(r.qty) > 0 && r.inDate) r.ata = r.inDate;
+
+    if (req.body.wholeInvoice) {
+      for (const o of po.receipts) {
+        if (o.voided || o.receiptId === r.receiptId || String(o.supplierInvoiceNo || '').trim().toUpperCase() !== oldInvoice) continue;
+        for (const k of ['supplierInvoiceNo', 'shipType', 'port', 'awb', 'pkg', 'atd', 'eta']) {
+          if (req.body[k] !== undefined) o[k] = r[k];
+        }
+      }
+    }
 
     const by = whoIs(req.currentUser);
     r.updatedAt = new Date();

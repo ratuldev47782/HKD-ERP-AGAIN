@@ -30,6 +30,19 @@ const { authMiddleware, adminMiddleware } = require('../middleware/authMiddlewar
 
 const router = express.Router();
 
+// Stock and PO changes run one at a time (single Node process).
+let queue = Promise.resolve();
+function oneAtATime(req, res, next) {
+  queue = queue.then(
+    () =>
+      new Promise((done) => {
+        if (res.closed) return done();
+        res.once('close', done);
+        next();
+      })
+  );
+}
+
 // ---- Authentication ----
 router.post('/auth/register', userController.uploadProfilePicture, userController.registerUser);
 router.post('/auth/login', userController.loginUser);
@@ -104,9 +117,9 @@ router.delete('/sales/styles/:id', authMiddleware, salesStyleController.deleteSt
 router.get('/sales/booking', authMiddleware, bookingBomController.listBookingStyles);
 router.get('/sales/boms/dev-materials', authMiddleware, bookingBomController.listDevMaterials);
 router.post('/sales/boms', authMiddleware, bookingBomController.createBom);
-router.put('/sales/boms/:bomId', authMiddleware, bookingBomController.saveBom);
+router.put('/sales/boms/:bomId', authMiddleware, oneAtATime, bookingBomController.saveBom);
 router.patch('/sales/boms/:bomId/cad', authMiddleware, bookingBomController.sendBomToCad);
-router.delete('/sales/boms/:bomId', authMiddleware, bookingBomController.deleteBom);
+router.delete('/sales/boms/:bomId', authMiddleware, oneAtATime, bookingBomController.deleteBom);
 
 // ---- CAD Bulk Production (BOMs that Sales sent with CAD Proceed) ----
 router.get('/cad/boms', authMiddleware, cadBomController.listCadBoms);
@@ -133,23 +146,25 @@ router.get('/bulk/po/suppliers', authMiddleware, bulkPo.listSuppliers);
 router.get('/bulk/po/seasons', authMiddleware, bulkPo.listSeasons);
 router.get('/bulk/po/materials', authMiddleware, bulkPo.listMaterials);
 router.get('/bulk/po', authMiddleware, bulkPo.listPos);
-router.post('/bulk/po', authMiddleware, bulkPo.createPo);
-router.patch('/bulk/po/:id/line', authMiddleware, bulkPo.updatePoLine);
-router.patch('/bulk/po/:id/cancel', authMiddleware, bulkPo.cancelPo);
-router.delete('/bulk/po/:id', authMiddleware, bulkPo.deletePo);
+router.post('/bulk/po', authMiddleware, oneAtATime, bulkPo.createPo);
+router.patch('/bulk/po/:id/line', authMiddleware, oneAtATime, bulkPo.updatePoLine);
+router.patch('/bulk/po/:id/cancel', authMiddleware, oneAtATime, bulkPo.cancelPo);
+router.delete('/bulk/po/:id', authMiddleware, oneAtATime, bulkPo.deletePo);
 
 // ---- MC: Bulk Material Receiving Store ----
 router.get('/bulk/receiving/pos', authMiddleware, bulkReceiving.listReceivablePos);
 router.get('/bulk/receiving', authMiddleware, bulkReceiving.listReceipts);
-router.post('/bulk/receiving', authMiddleware, bulkReceiving.createReceipts);
-router.patch('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.updateReceipt);
+router.post('/bulk/receiving', authMiddleware, oneAtATime, bulkReceiving.createReceipts);
+router.patch('/bulk/receiving/:poId/:receiptId', authMiddleware, oneAtATime, bulkReceiving.updateReceipt);
 router.delete('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.voidReceipt);
 
 // ---- MC: Bulk Stock Management (bulk stock only, separate from Development) ----
 router.get('/bulk/stock/records', authMiddleware, bulkStock.listStockRecords);
 router.get('/bulk/stock/materials', authMiddleware, bulkStock.listStockMaterials);
 router.get('/bulk/stock/by-article', authMiddleware, bulkStock.listStockByArticle);
-router.post('/bulk/stock/complete-season', authMiddleware, bulkStock.completeSeason);
+router.post('/bulk/stock/complete-season', authMiddleware, oneAtATime, bulkStock.completeSeason);
+router.post('/bulk/stock/issue', authMiddleware, oneAtATime, bulkStock.issueStock);
+router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
 router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking/invoice', authMiddleware, bulkTracking.lookupInvoice);
 router.get('/bulk/tracking', authMiddleware, bulkTracking.getTracking);

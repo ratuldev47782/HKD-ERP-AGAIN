@@ -40,6 +40,7 @@ function groupMaterials(materials) {
       names: [m.materialName],
       receivedQty: Number(m.receivedQty || 0),
       usedQty: Number(m.reservedQty || 0) + Number(m.releasedUsedQty || 0),
+      issuedQty: Number(m.issuedQty || 0),
       availableQty: Number(m.availableQty || 0),
     });
   }
@@ -114,7 +115,7 @@ function BulkStockManagement({ user }) {
     if (!rec) return;
     if (
       !window.confirm(
-        `End season ${rec.season} for ${rec.styleNo} / ${rec.modelCode}?\n\nAll leftover material of this style, model and season becomes free to use in any season. This does not depend on the BOM. Nothing is deleted.`
+        `End season ${rec.season} for ${rec.styleNo} / ${rec.modelCode}?\n\nAll leftover material of this style, model and season becomes free to use in any season. This does not depend on the BOM. Nothing is deleted.\n\nFirst enter "Used in production" for every material. Anything not entered becomes free stock.`
       )
     )
       return;
@@ -136,6 +137,42 @@ function BulkStockManagement({ user }) {
       setMessage({ type: 'error', text: err.message });
     } finally {
       setCompleting(false);
+    }
+  };
+
+  const saveIssued = async (e, m) => {
+    e.preventDefault();
+    const qty = Number(new FormData(e.currentTarget).get('qty'));
+    setMessage(null);
+    try {
+      await call('/bulk/stock/issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ styleNo: selected.styleNo, modelCode: selected.modelCode, season: selected.season, articleCode: m.articleCode, qty }),
+      });
+      setMessage({ type: 'ok', text: `Used in production saved for ${m.articleCode}.` });
+      await loadRecords();
+      await loadMaterials(selected, { keepMessage: true });
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  };
+  const heldOf = (m) => Math.max(Math.round((m.receivedQty - m.usedQty - m.issuedQty - m.availableQty) * 1000) / 1000, 0);
+
+  const reopenSeason = async (rec) => {
+    if (!window.confirm(`Reopen season ${rec.season} for ${rec.styleNo} / ${rec.modelCode}?`)) return;
+    setMessage(null);
+    try {
+      await call('/bulk/stock/reopen-season', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ styleNo: rec.styleNo, modelCode: rec.modelCode, season: rec.season }),
+      });
+      setMessage({ type: 'ok', text: 'Season reopened.' });
+      await loadRecords();
+      if (selected && recordKey(selected) === recordKey(rec)) await loadMaterials(rec, { keepMessage: true });
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
     }
   };
 
@@ -238,6 +275,9 @@ function BulkStockManagement({ user }) {
                         </td>
                         <td className={`${td} whitespace-nowrap`}>
                           <button type="button" onClick={() => loadMaterials(r)} className={btnSmall}>View material</button>
+                          {r.completed ? (
+                            <button type="button" onClick={() => reopenSeason(r)} className={`${btnSmall} ml-2`}>Reopen season</button>
+                          ) : null}
                           {!r.completed ? (
                             <button
                               type="button"
@@ -289,7 +329,7 @@ function BulkStockManagement({ user }) {
             </div>
           </div>
           <div className="overflow-auto">
-            <table className="w-full min-w-[720px] text-left text-[13px]">
+            <table className="w-full min-w-[1050px] text-left text-[13px]">
               <thead className={thead}>
                 <tr>
                   <th className={th}>Material</th>
@@ -297,16 +337,18 @@ function BulkStockManagement({ user }) {
                   <th className={th}>Unit</th>
                   <th className={`${th} text-right`}>In stock</th>
                   <th className={`${th} text-right`}>Used by POs</th>
+                  <th className={`${th} text-right`}>Held for this season PO</th>
+                  <th className={`${th} text-right`}>Used in production</th>
                   <th className={`${th} text-right`}>Free to use</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
                 {detailLoading ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-12 text-center text-sm text-zinc-500">Loading…</td></tr>
                 ) : !detail ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-sm text-zinc-500">Material could not be loaded. Select “View material” to try again.</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-12 text-center text-sm text-zinc-500">Material could not be loaded. Select “View material” to try again.</td></tr>
                 ) : materialGroups.length === 0 ? (
-                  <tr><td colSpan={6} className="px-4 py-12 text-center text-sm text-zinc-500">No material rows for this style, model and season.</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-12 text-center text-sm text-zinc-500">No material rows for this style, model and season.</td></tr>
                 ) : (
                   materialGroups.map((m) => (
                     <Fragment key={m.key}>
@@ -316,6 +358,15 @@ function BulkStockManagement({ user }) {
                         <td className={td}>{m.unit}</td>
                         <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.receivedQty) : '—'}</td>
                         <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.usedQty) : '—'}</td>
+                        <td className={`${td} text-right`}>{m.articleCode ? fmtQty(heldOf(m)) : '—'}</td>
+                        <td className={`${td} text-right`}>
+                          {m.articleCode && m.receivedQty > 0 ? (
+                            <form key={`${m.key}|${m.issuedQty}`} onSubmit={(e) => saveIssued(e, m)} className="flex justify-end gap-1">
+                              <input name="qty" type="number" min={0} step="any" defaultValue={m.issuedQty} aria-label={`Used in production ${m.articleCode}`} className="w-24 rounded-md border border-zinc-300 px-2 py-1 text-right text-xs" />
+                              <button type="submit" className={btnSmall}>Save</button>
+                            </form>
+                          ) : '—'}
+                        </td>
                         <td className={`${td} text-right font-semibold ${m.availableQty > EPS ? 'text-teal-800' : 'text-zinc-500'}`}>{m.articleCode ? fmtQty(m.availableQty) : '—'}</td>
                       </tr>
                     </Fragment>
@@ -328,6 +379,8 @@ function BulkStockManagement({ user }) {
                     <td colSpan={3} className={td}>Total</td>
                     <td className={`${td} text-right`}>{fmtQty(detail.totals.receivedQty)}</td>
                     <td className={`${td} text-right`}>{fmtQty(Number(detail.totals.reservedQty) + Number(detail.totals.releasedUsedQty))}</td>
+                    <td className={`${td} text-right`}>{fmtQty(materialGroups.reduce((n, m) => n + (m.articleCode ? heldOf(m) : 0), 0))}</td>
+                    <td className={`${td} text-right`}>{fmtQty(materialGroups.reduce((n, m) => n + (m.articleCode ? m.issuedQty : 0), 0))}</td>
                     <td className={`${td} text-right`}>{fmtQty(detail.totals.availableQty)}</td>
                   </tr>
                 </tfoot>

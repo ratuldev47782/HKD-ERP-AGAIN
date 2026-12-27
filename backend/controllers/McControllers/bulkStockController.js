@@ -50,7 +50,7 @@ const seasonRank = (season) => {
 };
 
 // Received - reserved (own) - reserved (free pool from ended seasons).
-const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0));
+const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.issuedQty || 0));
 
 function ledgerEntry(type, bucket, qty, ctx = {}) {
   return {
@@ -151,7 +151,8 @@ async function activePoTotals() {
   return { poQty, received };
 }
 
-const committedReceivedOf = (totals, key) => Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0);
+const committedReceivedOf = (totals, key, issued = 0) =>
+  Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
 
 /** Set of "STYLE|MODEL|SEASON" whose season is ended. */
 async function completedSet(keys) {
@@ -184,7 +185,7 @@ function freeOf(doc, completed, poTotals) {
   const left = Math.max(leftOf(doc), 0);
   if (!left) return 0;
   if (completed.has(styleKeyOf(doc))) return round3(left);
-  return round3(Math.max(left - committedReceivedOf(poTotals, poolKeyOf(doc)), 0));
+  return round3(Math.max(left - committedReceivedOf(poTotals, poolKeyOf(doc), doc.issuedQty), 0));
 }
 
 function buildPool(k, docs, completed, poTotals) {
@@ -198,7 +199,7 @@ function buildPool(k, docs, completed, poTotals) {
     .sort((a, b) => (seasonRank(a.season) ?? 0) - (seasonRank(b.season) ?? 0) || styleKeyOf(a).localeCompare(styleKeyOf(b)))
     .map((d) => ({ doc: d, left: Math.max(leftOf(d), 0) }));
 
-  const ownAvailable = own ? round3(Math.max(leftOf(own) - committedReceivedOf(poTotals, pk), 0)) : 0;
+  const ownAvailable = own ? round3(Math.max(leftOf(own) - committedReceivedOf(poTotals, pk, own.issuedQty), 0)) : 0;
   const releasedAvailable = round3(released.reduce((n, r) => n + Math.max(r.left, 0), 0));
   const available = round3(ownAvailable + releasedAvailable);
   const poolTotal = round3((own ? own.receivedQty || 0 : 0) + released.reduce((n, r) => n + (r.doc.receivedQty || 0), 0));
@@ -268,7 +269,7 @@ async function tryReserve(id, bucket, take, committed, ctx) {
           { $ifNull: ['$releasedUsedQty', 0] },
         ],
       },
-      round3(bucket === 'Own' ? committed || 0 : 0),
+      { $add: [round3(bucket === 'Own' ? committed || 0 : 0), { $ifNull: ['$issuedQty', 0] }] },
     ],
   };
   return BulkMaterialStock.findOneAndUpdate(
@@ -298,7 +299,7 @@ async function reserve(key, want, ctx, { strict = false } = {}) {
       target = pool.own;
       bucket = 'Own';
       avail = pool.ownAvailable;
-      committed = committedReceivedOf(await activePoTotals(), poolKeyOf(k));
+      committed = committedReceivedOf(await activePoTotals(), poolKeyOf(k), target.issuedQty);
     } else {
       const r = pool?.released?.find((x) => x.left > EPS);
       if (r) {
@@ -363,7 +364,7 @@ async function listStockRecords(req, res, next) {
     if (req.query.modelCode) filter.modelCode = rx(req.query.modelCode);
     if (req.query.season) filter.season = rx(req.query.season);
 
-    const styles = await SalesStyle.find(filter).sort({ styleNo: 1, modelCode: 1, season: 1 }).limit(500).lean();
+    const styles = await SalesStyle.find(filter).sort({ styleNo: 1, modelCode: 1, season: 1 }).lean();
     const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)))];
     const docs = styleNos.length
       ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } }).select('-ledger').lean()
@@ -493,6 +494,7 @@ async function listStockMaterials(req, res, next) {
         receivedQty: round3(d?.receivedQty || 0),
         reservedQty: round3(d?.reservedQty || 0),
         releasedUsedQty: round3(d?.releasedUsedQty || 0),
+        issuedQty: round3(d?.issuedQty || 0),
         availableQty: d ? freeOf(d, completed, poTotals) : 0,
         poQty: po.poQty,
         poReceivedQty: po.poReceivedQty,
@@ -691,6 +693,62 @@ async function completeSeason(req, res, next) {
   }
 }
 
+/** POST /bulk/stock/issue  body: { styleNo, modelCode, season, articleCode, qty }  (qty = TOTAL used so far) */
+async function issueStock(req, res, next) {
+  try {
+    const k = normalizeKey(req.body);
+    const qty = round3(Number(req.body.qty));
+    if (!k.styleNo || !k.modelCode || !k.season || !k.articleCode) throw new HttpError(400, 'Style, model, season and article code are required.');
+    if (!Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Used quantity must be 0 or more.');
+
+    await syncStockFromReceipts();
+    const doc = await BulkMaterialStock.findOne(k).select('-ledger').lean();
+    if (!doc) throw new HttpError(404, 'No received stock for this material.');
+
+    const ok = await BulkMaterialStock.findOneAndUpdate(
+      {
+        _id: doc._id,
+        $expr: {
+          $gte: [
+            { $subtract: [{ $subtract: [{ $ifNull: ['$receivedQty', 0] }, { $ifNull: ['$reservedQty', 0] }] }, { $ifNull: ['$releasedUsedQty', 0] }] },
+            round3(qty - EPS),
+          ],
+        },
+      },
+      {
+        $set: { issuedQty: qty },
+        $push: {
+          ledger: ledgerEntry('Issue', 'Own', round3(qty - (doc.issuedQty || 0)), {
+            by: whoIs(req.currentUser), ...k, note: `Used in production set to ${qty}`,
+          }),
+        },
+      },
+      { new: true }
+    ).lean();
+    if (!ok) throw new HttpError(409, 'Used quantity is more than the stock in store that is not booked by a PO.');
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /bulk/stock/reopen-season  body: { styleNo, modelCode, season } */
+async function reopenSeason(req, res, next) {
+  try {
+    const key = { styleNo: norm(req.body.styleNo), modelCode: norm(req.body.modelCode), season: norm(req.body.season) };
+    const style = await SalesStyle.findOne(key);
+    if (!style || !style.seasonCompletedAt) throw new HttpError(409, 'This season is not ended.');
+    if (await BulkMaterialStock.exists({ ...key, releasedUsedQty: { $gt: EPS } })) {
+      throw new HttpError(409, 'Freed stock of this style is already booked. Cancel that booking first.');
+    }
+    style.seasonCompletedAt = null;
+    await style.save();
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   whoIs,
   poolKeyOf,
@@ -705,4 +763,6 @@ module.exports = {
   listStockMaterials,
   listStockByArticle,
   completeSeason,
+  issueStock,
+  reopenSeason,
 };

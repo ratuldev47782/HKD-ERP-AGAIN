@@ -19,7 +19,14 @@
 
 const { SalesStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { round3, orderedByRow } = require('../DevelopmentControllers/requirements');
+const { round3 } = require('../DevelopmentControllers/requirements');
+const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
+
+/** Sales BOM rows are bought on Bulk (MC) POs: rowId -> { qty: PO qty, stock: booked from stock }. */
+async function orderedByRow(rowIds) {
+  const [qty, stock] = await Promise.all([orderedByRowBulk(rowIds), adjustedByRowBulk(rowIds)]);
+  return new Map(rowIds.map((id) => [id, { qty: qty.get(id) || 0, stock: stock.get(id) || 0 }]));
+}
 
 const toBom = (style, b, ordered = new Map()) => {
   const qty = Number(b.qty) || 0;
@@ -28,7 +35,8 @@ const toBom = (style, b, ordered = new Map()) => {
     const consumption = Number(r.consumption) || 0;
     const wastage = Number(r.wastage) || 0;
     const requiredQty = round3(consumption * qty * (1 + wastage / 100));
-    const orderedQty = ordered.get(r.rowId) || 0;
+    const orderedQty = ordered.get(r.rowId)?.qty || 0;
+    const bookedQty = ordered.get(r.rowId)?.stock || 0;
     return {
       ...r,
       unitPrice,
@@ -36,8 +44,9 @@ const toBom = (style, b, ordered = new Map()) => {
       wastage,
       requiredQty,
       orderedQty,
-      remainingQty: round3(requiredQty - orderedQty),
-      totalPrice: round3(unitPrice * consumption * qty),
+      bookedQty,
+      remainingQty: round3(requiredQty - orderedQty - bookedQty),
+      totalPrice: round3(unitPrice * consumption * qty * (1 + wastage / 100)),
     };
   });
 

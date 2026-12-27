@@ -569,6 +569,16 @@ async function updatePoLine(req, res, next) {
         }
       }
 
+      const got = round3(validReceipts(po).filter((r) => r.rowId === rowId).reduce((n, r) => n + r.qty, 0));
+      if (newQ < Q - EPS && newQ < got - EPS) {
+        throw new HttpError(409, `${line.materialName}: ${got} is already received, so the PO qty cannot be less than that.`);
+      }
+
+      if (newQ > EPS && !po.shippingTerm) {
+        if (extra) await stock.unreserve(extra.sources, extra.ctx, 'Rollback: not enough free stock');
+        throw new HttpError(409, 'Not enough free stock. Make a purchase order for the extra quantity.');
+      }
+
       line.qty = newQ;
       line.stockQty = newS;
       line.stockSources = sources;
@@ -680,6 +690,8 @@ async function deletePo(req, res, next) {
 module.exports = {
   loadBoms,
   loadTrackingBom,
+  orderedByRowBulk,
+  adjustedByRowBulk,
   listCustomers,
   listSuppliers,
   listSeasons,

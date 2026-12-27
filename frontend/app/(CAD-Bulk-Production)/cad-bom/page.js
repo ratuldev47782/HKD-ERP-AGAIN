@@ -29,7 +29,8 @@ const fmtDate = (iso) =>
 
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
 
-const priceOf = (row, qty) => (Number(row.unitPrice) || 0) * (Number(row.consumption) || 0) * qty;
+const priceOf = (row, qty) =>
+  (Number(row.unitPrice) || 0) * (Number(row.consumption) || 0) * qty * (1 + (Number(row.wastage) || 0) / 100);
 
 const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 
@@ -344,7 +345,7 @@ function CadBom({ user }) {
           </div>
 
           <p className="mb-1.5 text-[11px] text-zinc-500">
-            The CAD team enters the consumption (per piece) only. The unit price comes from Sales. Total price = unit price × consumption × BOM quantity.
+            The CAD team enters the consumption (per piece) only. The unit price comes from Sales. Total price = unit price × consumption × BOM quantity × (1 + wastage %).
           </p>
 
           {/* Consumption tables, one section per category */}
@@ -403,7 +404,7 @@ function CadBom({ user }) {
                         {items.map(({ row, i }, r) => {
                           const required = requiredOf(row, qty);
                           const ordered = Number(row.orderedQty) || 0;
-                          const remaining = round3(required - ordered);
+                          const remaining = round3(required - ordered - (Number(row.bookedQty) || 0));
                           return (
                             <tr key={row.rowId || `row-${i}`}>
                               <td className="border border-zinc-300 bg-zinc-100 text-center text-[11px] tabular-nums text-zinc-500">{r + 1}</td>

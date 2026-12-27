@@ -136,6 +136,8 @@ function Receiving({ user }) {
     if (!invoice.trim()) return setMessage({ type: 'error', text: 'Enter the supplier invoice no.' });
     if (!inDate) return setMessage({ type: 'error', text: 'Enter the in date.' });
     if (!entered.length) return setMessage({ type: 'error', text: 'Enter a received quantity for at least one material.' });
+    const already = entered.filter((l) => matchedEntry?.rows?.includes(l.rowId));
+    if (already.length && !window.confirm(`Invoice ${invoice.trim()} already has received quantity for ${already.map((l) => l.materialName).join(', ')}.\n\nAdd this quantity to it?`)) return;
     setSaving(true);
     setMessage(null);
     try {

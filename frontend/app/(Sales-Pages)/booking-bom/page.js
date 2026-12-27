@@ -474,7 +474,7 @@ function BookingBom({ user }) {
       setRows(
         base.map((x, i) => {
           const n = idxs.indexOf(i);
-          return n > r && n <= tr && !(x.orderedQty > 0 && (key === 'supplier' || key === 'unit')) ? { ...x, [key]: v } : x;
+          return n > r && n <= tr && !((x.orderedQty > 0 || x.bookedQty > 0) && ['supplier', 'unit', 'articleCode'].includes(key)) ? { ...x, [key]: v } : x;
         })
       );
       setDirty(true);
@@ -593,7 +593,8 @@ function BookingBom({ user }) {
 
   /* ---------- CAD Proceed ---------- */
   const sendToCad = async () => {
-    if (!bom || !confirmDiscard()) return;
+    if (!bom) return;
+    if (dirty) return setMessage({ type: 'error', text: 'Save the BOM first, then select CAD Proceed.' });
     if (!rows.length || rows.some(isDup)) return setMessage({ type: 'error', text: rows.length ? 'Remove the duplicate Article Codes before you send the BOM to CAD.' : 'Add at least one material before you send the BOM to CAD.' });
     setBusy(true);
     setMessage(null);
@@ -1035,8 +1036,8 @@ function BookingBom({ user }) {
                               items.map(({ row, i }, r) => {
                                 const required = requiredOf(row);
                                 const ordered = Number(row.orderedQty) || 0;
-                                const remaining = round3(required - ordered);
-                                const locked = ordered > 0; // on a purchase order
+                                const remaining = round3(required - ordered - (Number(row.bookedQty) || 0));
+                                const locked = ordered > 0 || Number(row.bookedQty) > 0; // on a PO or booked from stock
                                 return (
                                   <tr key={row.rowId || `new-${i}`}>
                                     <td className="border border-zinc-300 bg-zinc-100 text-center text-[11px] tabular-nums text-zinc-500">{r + 1}</td>
@@ -1093,7 +1094,7 @@ function BookingBom({ user }) {
                                         onKeyDown: (e) => onKey(e, ci, r, k),
                                         onFocus: () => setAct(`${ci}-${r}-${k}`),
                                         // supplier and unit are frozen once the material is on a PO
-                                        disabled: !canEdit || (locked && (c.key === 'supplier' || c.key === 'unit')),
+                                        disabled: !canEdit || (locked && ['supplier', 'unit', 'articleCode'].includes(c.key)),
                                         className: `${cell} ${num ? 'text-right tabular-nums' : ''} ${c.key === 'articleCode' && isDup(row) ? '!bg-red-100 !text-red-700' : ''}`,
                                       };
                                       return (

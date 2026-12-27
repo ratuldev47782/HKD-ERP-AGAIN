@@ -414,7 +414,7 @@ function Tracking({ user }) {
         for (const r of rowsOfPo) {
           const receiptId = receiptIds[r.rowId];
           if (!receiptId) continue;
-          const payload = { ...changed };
+          const payload = { ...changed, ...(Object.keys(changed).length ? { wholeInvoice: true } : {}) };
           const before = String(e.expected?.[r.rowId] ?? '');
           const now = String(expectedOf(e, r.rowId));
           if (before !== now) payload.expectedQty = Number(now) || 0;

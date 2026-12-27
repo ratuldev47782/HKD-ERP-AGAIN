@@ -597,7 +597,7 @@ function PurchaseOrders({ user }) {
 
   const submit = async (e, stockOnly = false) => {
     e.preventDefault();
-    const sending = stockOnly ? stockLines : orderedLines;
+    const sending = stockOnly ? stockLines : selected.filter(({ it }) => Number(qtys[it.rowId]) > 0 || adjNum(it) > 0);
     if (!customer) return setMessage({ type: 'error', text: 'Select a buyer.' });
     if (!supplier) return setMessage({ type: 'error', text: 'Select a supplier.' });
     if (!season) return setMessage({ type: 'error', text: 'Select a season.' });
