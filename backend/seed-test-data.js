@@ -1,15 +1,14 @@
-
 /**
- * HKD ERP - BULK TEST DATA SEEDER
+ * HKD ERP - TEST DATA SEEDER
  *
  * DATABASE: HKD_ERP_DB
  *
  * Creates:
  *   - 1 Admin User (if missing)
- *   - 30 Development Styles
- *   - 30 Sales Styles
- *   - 90 BOMs
- *   - 720 BOM Material Rows
+ *   - 2 Development Styles
+ *   - 2 Sales Styles
+ *   - 4 BOMs (2 per Sales Style, same materials)
+ *   - 32 BOM Material Rows
  *
  * Does NOT create:
  *   - Purchase Orders
@@ -20,7 +19,7 @@
  * RUN:
  * node seed-test-data.js "mongodb://127.0.0.1:27017/HKD_ERP_DB"
  *
- * REMOVE:
+ * REMOVE (TEST-001 to TEST-030):
  * node seed-test-data.js "mongodb://127.0.0.1:27017/HKD_ERP_DB" --remove
  */
 
@@ -40,8 +39,12 @@ const {
 
 const CONFIG = {
   databaseName: 'HKD_ERP_DB',
-  styleCount: 30,
-  bomsPerStyle: 3,
+  styleCount: 2,
+  bomsPerStyle: 2, // maximum 3
+
+  // --remove clears TEST-001 up to this number,
+  // so data from the old 30-style run is removed too.
+  removeStyleCount: 30,
 
   customers: [
     'DECATHLON (WOVEN)',
@@ -50,12 +53,7 @@ const CONFIG = {
     'C&A',
   ],
 
-  brands: [
-    'WEDZE',
-    'QUECHUA',
-    'KIPSTA',
-    'DOMYOS',
-  ],
+  brands: ['WEDZE', 'QUECHUA', 'KIPSTA', 'DOMYOS'],
 
   suppliers: [
     'TEST SUPPLIER A',
@@ -71,70 +69,14 @@ const CONFIG = {
 // ========================================
 
 const MATERIALS = [
-  {
-    category: 'Fabric',
-    materialName: 'Main Fabric - Polyester',
-    articleCode: 'TEST-FAB-001',
-    unit: 'Yard',
-    consumption: 1.5,
-    unitPrice: 4,
-  },
-  {
-    category: 'Fabric',
-    materialName: 'Lining Fabric',
-    articleCode: 'TEST-FAB-002',
-    unit: 'Yard',
-    consumption: 0.8,
-    unitPrice: 2.5,
-  },
-  {
-    category: 'Fabric',
-    materialName: 'Pocket Fabric',
-    articleCode: 'TEST-FAB-003',
-    unit: 'Yard',
-    consumption: 0.3,
-    unitPrice: 1.8,
-  },
-  {
-    category: 'Accessories',
-    materialName: 'Front Zipper',
-    articleCode: 'TEST-ACC-001',
-    unit: 'Pcs',
-    consumption: 1,
-    unitPrice: 0.5,
-  },
-  {
-    category: 'Accessories',
-    materialName: 'Button',
-    articleCode: 'TEST-ACC-002',
-    unit: 'Pcs',
-    consumption: 5,
-    unitPrice: 0.08,
-  },
-  {
-    category: 'Print & Embroidery',
-    materialName: 'Chest Logo',
-    articleCode: 'TEST-PRT-001',
-    unit: 'Pcs',
-    consumption: 1,
-    unitPrice: 0.25,
-  },
-  {
-    category: 'Packing',
-    materialName: 'Poly Bag',
-    articleCode: 'TEST-PKG-001',
-    unit: 'Pcs',
-    consumption: 1,
-    unitPrice: 0.1,
-  },
-  {
-    category: 'Packing',
-    materialName: 'Carton',
-    articleCode: 'TEST-PKG-002',
-    unit: 'Pcs',
-    consumption: 0.04,
-    unitPrice: 1.5,
-  },
+  { category: 'Fabric', materialName: 'Main Fabric - Polyester', articleCode: 'TEST-FAB-001', unit: 'Yard', consumption: 1.5, unitPrice: 4 },
+  { category: 'Fabric', materialName: 'Lining Fabric', articleCode: 'TEST-FAB-002', unit: 'Yard', consumption: 0.8, unitPrice: 2.5 },
+  { category: 'Fabric', materialName: 'Pocket Fabric', articleCode: 'TEST-FAB-003', unit: 'Yard', consumption: 0.3, unitPrice: 1.8 },
+  { category: 'Accessories', materialName: 'Front Zipper', articleCode: 'TEST-ACC-001', unit: 'Pcs', consumption: 1, unitPrice: 0.5 },
+  { category: 'Accessories', materialName: 'Button', articleCode: 'TEST-ACC-002', unit: 'Pcs', consumption: 5, unitPrice: 0.08 },
+  { category: 'Print & Embroidery', materialName: 'Chest Logo', articleCode: 'TEST-PRT-001', unit: 'Pcs', consumption: 1, unitPrice: 0.25 },
+  { category: 'Packing', materialName: 'Poly Bag', articleCode: 'TEST-PKG-001', unit: 'Pcs', consumption: 1, unitPrice: 0.1 },
+  { category: 'Packing', materialName: 'Carton', articleCode: 'TEST-PKG-002', unit: 'Pcs', consumption: 0.04, unitPrice: 1.5 },
 ];
 
 // ========================================
@@ -149,26 +91,16 @@ const SEASONS = [
 ];
 
 const COLORS = [
-  'BLACK',
-  'NAVY',
-  'RED',
-  'ROYAL BLUE',
-  'GREY',
-  'WHITE',
-  'OLIVE',
-  'BEIGE',
-  'DARK GREEN',
-  'CHARCOAL',
+  'BLACK', 'NAVY', 'RED', 'ROYAL BLUE', 'GREY',
+  'WHITE', 'OLIVE', 'BEIGE', 'DARK GREEN', 'CHARCOAL',
 ];
 
 const PRODUCTS = [
-  'Jacket',
-  'Trouser',
-  'Hoodie',
-  'T-Shirt',
-  'Shorts',
-  'Vest',
+  'Jacket', 'Trouser', 'Hoodie', 'T-Shirt', 'Shorts', 'Vest',
 ];
+
+const styleNoFor = (index) =>
+  `TEST-${String(index + 1).padStart(3, '0')}`;
 
 const STYLES = Array.from(
   { length: CONFIG.styleCount },
@@ -176,7 +108,7 @@ const STYLES = Array.from(
     const season = SEASONS[index % SEASONS.length];
 
     return {
-      styleNo: `TEST-${String(index + 1).padStart(3, '0')}`,
+      styleNo: styleNoFor(index),
       modelCode: `MODEL-${String(index + 1).padStart(3, '0')}`,
       seasonType: season.seasonType,
       year: season.year,
@@ -190,35 +122,19 @@ const STYLES = Array.from(
 
 // ========================================
 // GENERATE BOM ROWS
+// Same materials, supplier, consumption
+// and wastage in every BOM.
 // ========================================
 
-function generateRows(styleIndex, bomIndex) {
-  return MATERIALS.map((material, materialIndex) => {
-    const variation =
-      ((styleIndex + bomIndex + materialIndex) % 5) * 0.05;
-
-    return {
-      ...material,
-
-      rowId: crypto.randomUUID(),
-
-      supplier:
-        CONFIG.suppliers[
-          (styleIndex + materialIndex + bomIndex) %
-          CONFIG.suppliers.length
-        ],
-
-      consumption: Number(
-        (material.consumption + variation).toFixed(2)
-      ),
-
-      wastage: [0, 2, 3, 5][
-        (styleIndex + bomIndex) % 4
-      ],
-
-      countryOrigin: 'Bangladesh',
-    };
-  });
+function generateRows() {
+  return MATERIALS.map((material, materialIndex) => ({
+    ...material,
+    rowId: crypto.randomUUID(),
+    supplier:
+      CONFIG.suppliers[materialIndex % CONFIG.suppliers.length],
+    wastage: 0,
+    countryOrigin: 'Bangladesh',
+  }));
 }
 
 // ========================================
@@ -226,9 +142,7 @@ function generateRows(styleIndex, bomIndex) {
 // ========================================
 
 async function createTestAdmin() {
-  let user = await User.findOne({
-    username: 'admin',
-  });
+  let user = await User.findOne({ username: 'admin' });
 
   if (user) {
     console.log('Admin user already exists.');
@@ -240,12 +154,8 @@ async function createTestAdmin() {
     email: 'test-admin@hkdbd.com',
     employeeId: 'TEST-ADMIN',
     phone: '+8801000000000',
-
-    password:
-      process.env.TEST_ADMIN_PASSWORD || 'ChangeMe123!',
-
+    password: process.env.TEST_ADMIN_PASSWORD || 'ChangeMe123!',
     profilePicture: '/uploads/admin.jpg',
-
     work: {
       branch: 'K-2',
       floor: 'A-2',
@@ -263,38 +173,18 @@ async function createTestAdmin() {
 // CREATE DEVELOPMENT STYLE
 // ========================================
 
-async function createDevelopmentStyle(
-  style,
-  registeredBy,
-  index,
-  now
-) {
-  const season = `${style.seasonType} ${style.year}`;
-
+async function createDevelopmentStyle(style, registeredBy, index, now) {
   await DevelopmentStyle.create({
     ...style,
-    season,
-
-    description: `Bulk test development style ${index + 1}`,
-
+    season: `${style.seasonType} ${style.year}`,
+    description: `Test development style ${index + 1}`,
     registeredBy,
-
     buyerDeveloper: `Buyer Developer ${(index % 5) + 1}`,
-
     hkdDeveloper: `HKD Developer ${(index % 4) + 1}`,
-
     sampleType: 'Proto',
-
-    orderDate: new Date(
-      now.getTime() - index * 86400000
-    ),
-
-    submissionDate: new Date(
-      now.getTime() + (index % 10) * 86400000
-    ),
-
+    orderDate: new Date(now.getTime() - index * 86400000),
+    submissionDate: new Date(now.getTime() + (index % 10) * 86400000),
     orderQty: 10 + (index % 5) * 10,
-
     sizes: [
       { size: 'S', qty: 10 },
       { size: 'M', qty: 20 },
@@ -308,65 +198,33 @@ async function createDevelopmentStyle(
 // CREATE SALES STYLE + BOMs
 // ========================================
 
-async function createSalesStyle(
-  style,
-  registeredBy,
-  index,
-  now
-) {
-  const season = `${style.seasonType} ${style.year}`;
-
+async function createSalesStyle(style, registeredBy, index, now) {
   const bomQuantities = [
     500 + index * 50,
     1000 + index * 100,
     1500 + index * 150,
-  ];
+  ].slice(0, CONFIG.bomsPerStyle);
 
-  const boms = bomQuantities
-    .slice(0, CONFIG.bomsPerStyle)
-    .map((qty, bomIndex) => ({
-      bomNo:
-        `BOM-${style.styleNo}-${style.seasonType}-${style.year}-0${bomIndex + 1}`,
-
-      qty,
-
-      status: 'Sales Review',
-
-      rows: generateRows(index, bomIndex),
-
-      registeredBy,
-
-      sentToCadAt: now,
-
-      cadCompletedAt: now,
-
-      cadBy: registeredBy,
-    }));
-
-  const totalOrderQty = bomQuantities
-    .slice(0, CONFIG.bomsPerStyle)
-    .reduce((sum, qty) => sum + qty, 0);
+  const boms = bomQuantities.map((qty, bomIndex) => ({
+    bomNo: `BOM-${style.styleNo}-${style.seasonType}-${style.year}-0${bomIndex + 1}`,
+    qty,
+    status: 'Sales Review',
+    rows: generateRows(),
+    registeredBy,
+    sentToCadAt: now,
+    cadCompletedAt: now,
+    cadBy: registeredBy,
+  }));
 
   await SalesStyle.create({
     ...style,
-    season,
-
-    description: `Bulk test sales style ${index + 1}`,
-
+    season: `${style.seasonType} ${style.year}`,
+    description: `Test sales style ${index + 1}`,
     registeredBy,
-
-    totalOrderQty,
-
-    fob: Number(
-      (12 + (index % 15) * 0.5).toFixed(2)
-    ),
-
-    byDate: new Date(
-      now.getTime() + (index % 30) * 86400000
-    ),
-
+    totalOrderQty: bomQuantities.reduce((sum, qty) => sum + qty, 0),
+    fob: Number((12 + (index % 15) * 0.5).toFixed(2)),
+    byDate: new Date(now.getTime() + (index % 30) * 86400000),
     supplyMethod: 'MTO',
-
     boms,
   });
 }
@@ -376,8 +234,9 @@ async function createSalesStyle(
 // ========================================
 
 async function removeTestData() {
-  const styleNos = STYLES.map(
-    (style) => style.styleNo
+  const styleNos = Array.from(
+    { length: CONFIG.removeStyleCount },
+    (_, index) => styleNoFor(index)
   );
 
   console.log('Checking Purchase Orders...');
@@ -392,16 +251,16 @@ async function removeTestData() {
     );
   }
 
-  await SalesStyle.deleteMany({
+  const sales = await SalesStyle.deleteMany({
     styleNo: { $in: styleNos },
   });
 
-  await DevelopmentStyle.deleteMany({
+  const development = await DevelopmentStyle.deleteMany({
     styleNo: { $in: styleNos },
   });
 
-  console.log('Test Sales Styles removed.');
-  console.log('Test Development Styles removed.');
+  console.log('Sales Styles removed:', sales.deletedCount);
+  console.log('Development Styles removed:', development.deletedCount);
   console.log('Admin user preserved.');
 }
 
@@ -410,9 +269,7 @@ async function removeTestData() {
 // ========================================
 
 async function createTestData() {
-  const styleNos = STYLES.map(
-    (style) => style.styleNo
-  );
+  const styleNos = STYLES.map((style) => style.styleNo);
 
   console.log('Checking duplicate styles...');
 
@@ -425,9 +282,7 @@ async function createTestData() {
   });
 
   if (existingSales || existingDevelopment) {
-    throw new Error(
-      'Test styles already exist. Run with --remove first.'
-    );
+    throw new Error('Test styles already exist. Run with --remove first.');
   }
 
   const user = await createTestAdmin();
@@ -444,44 +299,25 @@ async function createTestData() {
   for (let i = 0; i < STYLES.length; i++) {
     const style = STYLES[i];
 
-    await createDevelopmentStyle(
-      style,
-      registeredBy,
-      i,
-      now
-    );
-
-    await createSalesStyle(
-      style,
-      registeredBy,
-      i,
-      now
-    );
+    await createDevelopmentStyle(style, registeredBy, i, now);
+    await createSalesStyle(style, registeredBy, i, now);
 
     console.log(
       `[${i + 1}/${STYLES.length}] ${style.styleNo} | ${style.modelCode} | ${style.seasonType} ${style.year}`
     );
   }
 
+  const totalBoms = CONFIG.styleCount * CONFIG.bomsPerStyle;
+
   console.log('\n================================');
   console.log('TEST DATA CREATED SUCCESSFULLY');
   console.log('================================');
-
   console.log('Database:', CONFIG.databaseName);
   console.log('Development Styles:', CONFIG.styleCount);
   console.log('Sales Styles:', CONFIG.styleCount);
-  console.log(
-    'Total BOMs:',
-    CONFIG.styleCount * CONFIG.bomsPerStyle
-  );
-  console.log(
-    'Total BOM Rows:',
-    CONFIG.styleCount *
-      CONFIG.bomsPerStyle *
-      MATERIALS.length
-  );
+  console.log('Total BOMs:', totalBoms);
+  console.log('Total BOM Rows:', totalBoms * MATERIALS.length);
   console.log('Unique Article Codes:', MATERIALS.length);
-
   console.log('\nNo PO or Receiving records created.');
 }
 
@@ -512,10 +348,7 @@ async function main() {
 
   await mongoose.connect(uri);
 
-  console.log(
-    'Connected to:',
-    mongoose.connection.name
-  );
+  console.log('Connected to:', mongoose.connection.name);
 
   if (mongoose.connection.name !== CONFIG.databaseName) {
     throw new Error('Database verification failed.');
