@@ -195,12 +195,17 @@ function BulkStockManagement({ user }) {
         </button>
       </div>
 
-      {/* The three numbers, in simple words */}
-      <div className="mb-4 grid gap-2 rounded-md border border-zinc-300 bg-white p-3 text-xs text-zinc-600 sm:grid-cols-3">
-        <p><span className="font-semibold text-zinc-900">In stock</span> — material received in the Bulk Store.</p>
-        <p><span className="font-semibold text-zinc-900">Used by POs</span> — material kept for active Bulk POs.</p>
-        <p><span className="font-semibold text-zinc-900">Free to use</span> — material you can use now. After the season ends, all leftover material is free for any season.</p>
+      {/* Plain-word legend for the five numbers */}
+      <div className="mb-4 grid gap-2 rounded-md border border-zinc-300 bg-white p-3 text-xs text-zinc-600 sm:grid-cols-2 lg:grid-cols-5">
+        <p><span className="font-semibold text-zinc-900">Stock in store</span> — all material received for this style, model and season.</p>
+        <p><span className="font-semibold text-zinc-900">Booked by POs</span> — kept for PO lines. A new PO cannot use it.</p>
+        <p><span className="font-semibold text-zinc-900">Received for this season PO</span> (not used yet) — material that came for an open PO of this season. That PO still needs it, so a new PO cannot take it. Example: PO orders 1,000, store receives 600 → 600 shows here. When production uses 100, that 100 moves to Used in production.</p>
+        <p><span className="font-semibold text-zinc-900">Used in production</span> — quantity you entered as used.</p>
+        <p><span className="font-semibold text-zinc-900">Free stock</span> — a new PO can use it now. After the season ends, all leftover stock is free for any season.</p>
       </div>
+      <p className="mb-4 rounded-md bg-zinc-100 px-3 py-1.5 text-[11px] tabular-nums text-zinc-600">
+        Stock in store = Booked by POs + Received for this season PO (not used yet) + Used in production + Free stock
+      </p>
 
       {message ? (
         <div role="status" className={`mb-3 rounded-md border border-l-4 border-zinc-300 bg-white px-4 py-2.5 text-sm ${message.type === 'ok' ? 'border-l-teal-700 text-zinc-800' : 'border-l-red-700 text-red-700'}`}>
@@ -243,8 +248,8 @@ function BulkStockManagement({ user }) {
                   <th className={th}>Style no</th>
                   <th className={th}>Model</th>
                   <th className={th}>Season</th>
-                  <th className={`${th} text-right`}>In stock</th>
-                  <th className={`${th} text-right`}>Free to use</th>
+                  <th className={`${th} text-right`} title="Material received in the Bulk Store for this style, model and season">Stock in store</th>
+                  <th className={`${th} text-right`} title="Stock a new PO can take now">Free stock</th>
                   <th className={th}>Season status</th>
                   <th className={th}>Actions</th>
                 </tr>
@@ -335,11 +340,11 @@ function BulkStockManagement({ user }) {
                   <th className={th}>Material</th>
                   <th className={th}>Article code</th>
                   <th className={th}>Unit</th>
-                  <th className={`${th} text-right`}>In stock</th>
-                  <th className={`${th} text-right`}>Used by POs</th>
-                  <th className={`${th} text-right`}>Held for this season PO</th>
-                  <th className={`${th} text-right`}>Used in production</th>
-                  <th className={`${th} text-right`}>Free to use</th>
+                  <th className={`${th} text-right`} title="Total quantity received in the Bulk Material Receiving Store">Stock in store</th>
+                  <th className={`${th} text-right`} title="Quantity kept for PO lines. A new PO cannot use it.">Booked by POs</th>
+                  <th className={`${th} text-right`} title="Quantity received for an open PO of this season that the PO has not used yet. Example: PO orders 1,000, store receives 600 → 600 is here. When production uses part of it, that part moves to Used in production.">Received for this season PO (not used yet)</th>
+                  <th className={`${th} text-right`} title="Quantity you entered as used in production">Used in production</th>
+                  <th className={`${th} text-right`} title="Stock a new PO can take now">Free stock</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200 tabular-nums text-zinc-800">
