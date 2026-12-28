@@ -50,7 +50,7 @@ const seasonRank = (season) => {
 };
 
 // Received - reserved (own) - reserved (free pool from ended seasons).
-const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.issuedQty || 0));
+const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.issuedQty || 0) - (d.bookedUsedQty || 0));
 
 function ledgerEntry(type, bucket, qty, ctx = {}) {
   return {
@@ -148,7 +148,8 @@ async function activePoTotals() {
       received.set(k, round3((received.get(k) || 0) + Number(r.qty)));
     }
   }
-  return { poQty, received };
+  const ended = await BulkStyle.find({ seasonCompletedAt: { $ne: null } }).select('styleNo modelCode season').lean();
+  return { poQty, received, ended: new Set(ended.map((s) => styleKeyOf(s))) };
 }
 
 /** Valid received qty of every active PO, grouped by pool key and PO number. */
@@ -173,8 +174,11 @@ async function activePoReceiptsByPo() {
   return out;
 }
 
-const committedReceivedOf = (totals, key, issued = 0) =>
-  Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
+const committedReceivedOf = (totals, key, issued = 0) => {
+  // An ended season keeps nothing for its POs: everything not booked or used is free.
+  if (totals.ended.has(key.split('|').slice(0, 3).join('|'))) return 0;
+  return Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
+};
 
 /** Set of "STYLE|MODEL|SEASON" whose season is ended. */
 async function completedSet(keys) {
@@ -291,7 +295,7 @@ async function tryReserve(id, bucket, take, committed, ctx) {
           { $ifNull: ['$releasedUsedQty', 0] },
         ],
       },
-      { $add: [round3(committed || 0), { $ifNull: ['$issuedQty', 0] }] },
+      { $add: [round3(committed || 0), { $ifNull: ['$issuedQty', 0] }, { $ifNull: ['$bookedUsedQty', 0] }] },
     ],
   };
   return BulkMaterialStock.findOneAndUpdate(
@@ -726,7 +730,7 @@ async function listStockSummary(req, res, next) {
     // Ledger is read only to show which PO reserved the material (Reserve - Unreserve per PO).
     const docs = styleNos.length
       ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } })
-          .select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty releasedUsedQty ledger.type ledger.bucket ledger.qty ledger.poNo')
+          .select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty bookedUsedQty releasedUsedQty ledger.type ledger.bucket ledger.qty ledger.poNo')
           .lean()
       : [];
     const completed = new Set(styles.filter((s) => s.seasonCompletedAt).map((s) => styleKeyOf(s)));
@@ -738,11 +742,13 @@ async function listStockSummary(req, res, next) {
       const cacheKey = String(d._id);
       if (reservedCache.has(cacheKey)) return reservedCache.get(cacheKey);
       const map = new Map();
+      const used = new Map();
       for (const e of d.ledger || []) {
-        if (!e.poNo || (e.type !== 'Reserve' && e.type !== 'Unreserve')) continue;
+        if (!e.poNo || !['Reserve', 'Unreserve', 'Issue'].includes(e.type)) continue;
         const k = `${e.poNo}|${e.bucket || 'Own'}`;
-        const qty = (e.type === 'Reserve' ? 1 : -1) * (Number(e.qty) || 0);
-        map.set(k, round3((map.get(k) || 0) + qty));
+        const q = Number(e.qty) || 0;
+        if (e.type === 'Issue') used.set(k, round3((used.get(k) || 0) + q));
+        map.set(k, round3((map.get(k) || 0) + (e.type === 'Reserve' ? q : -q)));
       }
       // Receipts received against active POs are also kept for a PO even without a Reserve entry.
       const pk = poolKeyOf(d);
@@ -756,8 +762,8 @@ async function listStockSummary(req, res, next) {
         remaining = round3(remaining - take);
       }
       const out = [...map.entries()]
-        .filter(([, qty]) => qty > EPS)
-        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty) }));
+        .filter(([k, qty]) => qty > EPS || (used.get(k) || 0) > EPS)
+        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty), usedQty: used.get(k) || 0, stockId: String(d._id) }));
       reservedCache.set(cacheKey, out);
       return out;
     };
@@ -804,6 +810,7 @@ async function listStockSummary(req, res, next) {
             reservedQty: round3(d?.reservedQty || 0),
             releasedUsedQty: round3(d?.releasedUsedQty || 0),
             issuedQty: round3(d?.issuedQty || 0),
+            bookedUsedQty: round3(d?.bookedUsedQty || 0),
             reservedBy: reservedByOf(d),
             availableQty: d ? freeOf(d, poTotals) : 0,
           });
@@ -872,7 +879,7 @@ async function issueStock(req, res, next) {
         _id: doc._id,
         $expr: {
           $gte: [
-            { $subtract: [{ $subtract: [{ $ifNull: ['$receivedQty', 0] }, { $ifNull: ['$reservedQty', 0] }] }, { $ifNull: ['$releasedUsedQty', 0] }] },
+            { $subtract: [{ $ifNull: ['$receivedQty', 0] }, { $add: [{ $ifNull: ['$reservedQty', 0] }, { $ifNull: ['$releasedUsedQty', 0] }, { $ifNull: ['$bookedUsedQty', 0] }] }] },
             round3(qty - EPS),
           ],
         },
@@ -888,6 +895,51 @@ async function issueStock(req, res, next) {
       { new: true }
     ).lean();
     if (!ok) throw new HttpError(409, 'Used quantity is more than the stock in store that is not booked by a PO.');
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /bulk/stock/use-booked  body: { stockId, bucket, poNo, qty }  (qty = TOTAL used from this booking) */
+async function useBookedStock(req, res, next) {
+  try {
+    const stockId = String(req.body.stockId || '');
+    const poNo = String(req.body.poNo || '');
+    const bucket = req.body.bucket === 'Released' ? 'Released' : 'Own';
+    const qty = round3(Number(req.body.qty));
+    if (!BulkMaterialStock.base.isValidObjectId(stockId) || !poNo) throw new HttpError(400, 'Stock and PO are required.');
+    if (req.body.qty === '' || !Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Used quantity must be 0 or more.');
+
+    const po = await BulkPurchaseOrder.findOne({ poNo, status: 'Active' });
+    if (!po) throw new HttpError(404, 'Purchase order not found.');
+    const matches = po.lines.flatMap((l) => (l.stockSources || []).filter((s) => s.stockId === stockId && s.bucket === bucket));
+    if (!matches.length) throw new HttpError(404, 'This PO has no such stock booking.');
+    const booked = round3(matches.reduce((n, s) => n + s.qty, 0));
+    if (qty > booked + EPS) throw new HttpError(400, `Only ${booked} is booked on ${poNo}.`);
+    const delta = round3(qty - matches.reduce((n, s) => n + (s.usedQty || 0), 0));
+    if (Math.abs(delta) <= EPS) return res.json({ ok: true });
+
+    const field = bucket === 'Own' ? 'reservedQty' : 'releasedUsedQty';
+    const ctx = { by: whoIs(req.currentUser), poId: po._id, poNo, buyer: po.customer, note: `Booked stock used set to ${qty}` };
+    const move = (d) =>
+      BulkMaterialStock.updateOne(
+        { _id: stockId, ...(d > 0 ? { [field]: { $gte: round3(d - EPS) } } : { bookedUsedQty: { $gte: round3(-d - EPS) } }) },
+        { $inc: { [field]: -d, bookedUsedQty: d }, $push: { ledger: ledgerEntry('Issue', bucket, d, ctx) } }
+      );
+    if (!(await move(delta)).matchedCount) throw new HttpError(409, 'The stock changed. Reload and try again.');
+
+    let left = qty;
+    matches.forEach((s) => {
+      s.usedQty = round3(Math.min(s.qty, left));
+      left = round3(left - s.usedQty);
+    });
+    try {
+      await po.save();
+    } catch (error) {
+      await move(-delta);
+      throw error;
+    }
     res.json({ ok: true });
   } catch (error) {
     next(error);
@@ -928,5 +980,6 @@ module.exports = {
   listStockSummary,
   completeSeason,
   issueStock,
+  useBookedStock,
   reopenSeason,
 };

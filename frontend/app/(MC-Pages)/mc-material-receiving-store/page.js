@@ -26,7 +26,7 @@ const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 const fmtQty = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-') : '—');
 const toInput = (v) => (v ? String(v).slice(0, 10) : '');
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => new Date().toLocaleDateString('en-CA'); // local date, not UTC
 const authHeaders = (user) => ({ 'x-user-id': user?.id || '' });
 
 /* ---------- group rows by style + model + season ---------- */
@@ -163,6 +163,8 @@ function Receiving({ user }) {
     setMessage(null);
     try {
       const { poId: id, receiptId, supplierInvoiceNo, inDate: date, qty } = editing;
+      if (String(qty).trim() === '') throw new Error('Enter the received quantity.');
+      if (Number(qty) === 0 && !window.confirm('Set this receipt to 0? It will leave the history list.')) return;
       await send(`/bulk/receiving/${id}/${receiptId}`, 'PATCH', { supplierInvoiceNo, inDate: date, qty: Number(qty) });
       setEditing(null);
       setMessage({ type: 'ok', text: 'Receiving entry updated. Totals and Order Tracking are recalculated.' });

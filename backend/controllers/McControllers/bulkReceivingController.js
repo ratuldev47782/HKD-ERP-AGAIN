@@ -330,7 +330,8 @@ async function updateReceipt(req, res, next) {
       if (Number(r.qty) > 0) r.ata = r.inDate; // ATA (in date) is automatic
     }
     if (req.body.qty !== undefined) {
-      const newQty = validQty(req.body.qty);
+      if (req.body.qty === '' || req.body.qty === null) throw new HttpError(400, 'Enter the received quantity.');
+      const newQty = Number(req.body.qty) === 0 ? 0 : validQty(req.body.qty); // 0 = remove a wrong receipt
       const poLine = po.lines.find((x) => x.rowId === r.rowId);
       if (!poLine) throw new HttpError(400, 'A material does not belong to this PO.');
       if (!(poLine.qty > 0)) throw new HttpError(400, 'This material is fully covered by stock.');
@@ -346,6 +347,10 @@ async function updateReceipt(req, res, next) {
         }
       }
       r.qty = newQty;
+      if (newQty === 0) {
+        r.expectedQty = 0;
+        r.ata = null;
+      }
     }
     if (req.body.awb !== undefined) r.awb = String(req.body.awb || '').trim().slice(0, 120);
     if (req.body.labDipStatus !== undefined) r.labDipStatus = readLabDip(req.body.labDipStatus);

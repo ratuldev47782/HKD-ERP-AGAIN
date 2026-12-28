@@ -166,6 +166,7 @@ router.get('/bulk/stock/summary', authMiddleware, oneAtATime, bulkStock.listStoc
 router.post('/bulk/stock/complete-season', authMiddleware, oneAtATime, bulkStock.completeSeason);
 router.post('/bulk/stock/issue', authMiddleware, oneAtATime, bulkStock.issueStock);
 router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
+router.post('/bulk/stock/use-booked', authMiddleware, oneAtATime, bulkStock.useBookedStock);
 router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking/invoice', authMiddleware, bulkTracking.lookupInvoice);
 router.get('/bulk/tracking', authMiddleware, oneAtATime, bulkTracking.getTracking);

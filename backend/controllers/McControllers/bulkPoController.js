@@ -159,6 +159,7 @@ async function loadBoms(filter = {}) {
         bomNo: b.bomNo,
         status: b.status,
         orderQty: b.qty,
+        seasonEnded: Boolean(s.seasonCompletedAt),
         styleNo: s.styleNo,
         modelCode: s.modelCode,
         season: s.season,
@@ -177,7 +178,7 @@ async function loadGroups(customer, supplier, season = '') {
   const filter = { customer };
   if (season) filter.season = String(season).trim().toUpperCase();
   return (await loadBoms(filter))
-    .filter((g) => g.status !== 'CAD')
+    .filter((g) => g.status !== 'CAD' && !g.seasonEnded)
     .map((g) => ({ ...g, items: g.bomRows.filter((r) => !supplier || same(r.supplier, supplier)) }))
     .filter((g) => g.items.length)
     .sort(
@@ -480,11 +481,22 @@ function assertNoShipmentsOrReceipts(po, action) {
   if ((po.shipments || []).length) {
     throw new HttpError(409, `${po.poNo} has ${po.shipments.length} shipment${po.shipments.length === 1 ? '' : 's'}. Delete the shipments first, then ${action} the PO.`);
   }
+  if ((po.lines || []).some((l) => usedSources(l).length)) {
+    throw new HttpError(409, `${po.poNo} has booked stock marked as used. Set that used quantity to 0 before you ${action} the PO.`);
+  }
   const n = validReceipts(po).length;
   if (n) throw new HttpError(409, `${po.poNo} has ${n} receiving entr${n === 1 ? 'y' : 'ies'}. A PO with receiving entries cannot be ${action}ed.`);
 }
 
-const plainSources = (line) => (line.stockSources || []).map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.qty }));
+// Booked stock that is not used yet: only this can go back to the pool.
+const plainSources = (line) =>
+  (line.stockSources || [])
+    .map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: round3(s.qty - (s.usedQty || 0)) }))
+    .filter((s) => s.qty > EPS);
+const usedSources = (line) =>
+  (line.stockSources || [])
+    .filter((s) => s.usedQty > EPS)
+    .map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.usedQty, usedQty: s.usedQty }));
 
 function splitSources(sources, give) {
   const keep = sources.map((s) => ({ ...s }));
@@ -579,6 +591,7 @@ async function updatePoLine(req, res, next) {
 
       const got = round3(validReceipts(po).filter((r) => r.rowId === rowId).reduce((n, r) => n + Number(r.qty || 0), 0));
 
+      if (info.bom.seasonEnded && total > D + EPS) throw new HttpError(409, 'This season is ended. The line cannot be increased.');
       const delta = round3(total - D);
       const ctx = {
         by: whoIs(req.currentUser),
@@ -614,6 +627,8 @@ async function updatePoLine(req, res, next) {
         if (newS < -EPS) {
           throw new HttpError(409, `${line.materialName}: ${got} is already received, so the line total cannot be less than that.`);
         }
+        const used = round3(usedSources(line).reduce((n, s) => n + s.qty, 0));
+        if (newS < used - EPS) throw new HttpError(409, `${line.materialName}: ${used} of the booked stock is already used.`);
         const give = round3(S - newS);
         if (give > EPS) {
           const split = splitSources(sources, give);
@@ -638,7 +653,7 @@ async function updatePoLine(req, res, next) {
 
       line.qty = newQ;
       line.stockQty = newS;
-      line.stockSources = sources;
+      line.stockSources = mergeSources(usedSources(line), sources);
       po.stockAdjustments.push({
         adjId: crypto.randomUUID(),
         kind: 'Update',

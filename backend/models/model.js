@@ -184,6 +184,7 @@ const stockSourceSchema = sub({
   stockId: { type: String, required: true, trim: true },
   bucket: { type: String, enum: ['Own', 'Released'], required: true },
   qty: { type: Number, required: true, min: 0 },
+  usedQty: num({ min: 0 }), // part of this booking already used in production
 });
 const poLineSchema = sub({
   bomNo: str(90, UP),
@@ -401,6 +402,7 @@ const bulkMaterialStockSchema = new Schema(
     receivedQty: num({ min: 0 }),
     reservedQty: num({ min: 0 }),
     issuedQty: num({ min: 0 }), // used in production, never free again
+    bookedUsedQty: num({ min: 0 }), // booked (reserved) stock that was used
     releasedUsedQty: num({ min: 0 }), // reserved by POs of any season after the season is ended (free stock)
     ledger: { type: [stockLedgerSchema], default: [] },
   },

@@ -1,0 +1,312 @@
+@@FILE backend/models/model.js
+@@FIND
+bucket: { type: String, enum: ['Own', 'Released'], required: true },
+  qty: { type: Number, required: true, min: 0 },
+@@REPLACE
+bucket: { type: String, enum: ['Own', 'Released'], required: true },
+  qty: { type: Number, required: true, min: 0 },
+  usedQty: num({ min: 0 }), // part of this booking already used in production
+@@END
+@@FILE backend/models/model.js
+@@FIND
+issuedQty: num({ min: 0 }), // used in production, never free again
+@@REPLACE
+issuedQty: num({ min: 0 }), // used in production, never free again
+    bookedUsedQty: num({ min: 0 }), // booked (reserved) stock that was used
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+(d.releasedUsedQty || 0) - (d.issuedQty || 0));
+@@REPLACE
+(d.releasedUsedQty || 0) - (d.issuedQty || 0) - (d.bookedUsedQty || 0));
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+return { poQty, received };
+@@REPLACE
+const ended = await BulkStyle.find({ seasonCompletedAt: { $ne: null } }).select('styleNo modelCode season').lean();
+  return { poQty, received, ended: new Set(ended.map((s) => styleKeyOf(s))) };
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+const committedReceivedOf = (totals, key, issued = 0) =>
+  Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
+@@REPLACE
+const committedReceivedOf = (totals, key, issued = 0) => {
+  // An ended season keeps nothing for its POs: everything not booked or used is free.
+  if (totals.ended.has(key.split('|').slice(0, 3).join('|'))) return 0;
+  return Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
+};
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+{ $add: [round3(committed || 0), { $ifNull: ['$issuedQty', 0] }] },
+@@REPLACE
+{ $add: [round3(committed || 0), { $ifNull: ['$issuedQty', 0] }, { $ifNull: ['$bookedUsedQty', 0] }] },
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+{ $subtract: [{ $subtract: [{ $ifNull: ['$receivedQty', 0] }, { $ifNull: ['$reservedQty', 0] }] }, { $ifNull: ['$releasedUsedQty', 0] }] },
+@@REPLACE
+{ $subtract: [{ $ifNull: ['$receivedQty', 0] }, { $add: [{ $ifNull: ['$reservedQty', 0] }, { $ifNull: ['$releasedUsedQty', 0] }, { $ifNull: ['$bookedUsedQty', 0] }] }] },
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+.select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty releasedUsedQty ledger.type
+@@REPLACE
+.select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty bookedUsedQty releasedUsedQty ledger.type
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+for (const e of d.ledger || []) {
+        if (!e.poNo || (e.type !== 'Reserve' && e.type !== 'Unreserve')) continue;
+        const k = `${e.poNo}|${e.bucket || 'Own'}`;
+        const qty = (e.type === 'Reserve' ? 1 : -1) * (Number(e.qty) || 0);
+        map.set(k, round3((map.get(k) || 0) + qty));
+      }
+@@REPLACE
+const used = new Map();
+      for (const e of d.ledger || []) {
+        if (!e.poNo || !['Reserve', 'Unreserve', 'Issue'].includes(e.type)) continue;
+        const k = `${e.poNo}|${e.bucket || 'Own'}`;
+        const q = Number(e.qty) || 0;
+        if (e.type === 'Issue') used.set(k, round3((used.get(k) || 0) + q));
+        map.set(k, round3((map.get(k) || 0) + (e.type === 'Reserve' ? q : -q)));
+      }
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+.filter(([, qty]) => qty > EPS)
+        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty) }));
+@@REPLACE
+.filter(([k, qty]) => qty > EPS || (used.get(k) || 0) > EPS)
+        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty), usedQty: used.get(k) || 0, stockId: String(d._id) }));
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+issuedQty: round3(d?.issuedQty || 0),
+            reservedBy: reservedByOf(d),
+@@REPLACE
+issuedQty: round3(d?.issuedQty || 0),
+            bookedUsedQty: round3(d?.bookedUsedQty || 0),
+            reservedBy: reservedByOf(d),
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+/** POST /bulk/stock/reopen-season  body: { styleNo, modelCode, season } */
+@@REPLACE
+/** POST /bulk/stock/use-booked  body: { stockId, bucket, poNo, qty }  (qty = TOTAL used from this booking) */
+async function useBookedStock(req, res, next) {
+  try {
+    const stockId = String(req.body.stockId || '');
+    const poNo = String(req.body.poNo || '');
+    const bucket = req.body.bucket === 'Released' ? 'Released' : 'Own';
+    const qty = round3(Number(req.body.qty));
+    if (!BulkMaterialStock.base.isValidObjectId(stockId) || !poNo) throw new HttpError(400, 'Stock and PO are required.');
+    if (req.body.qty === '' || !Number.isFinite(qty) || qty < 0) throw new HttpError(400, 'Used quantity must be 0 or more.');
+
+    const po = await BulkPurchaseOrder.findOne({ poNo, status: 'Active' });
+    if (!po) throw new HttpError(404, 'Purchase order not found.');
+    const matches = po.lines.flatMap((l) => (l.stockSources || []).filter((s) => s.stockId === stockId && s.bucket === bucket));
+    if (!matches.length) throw new HttpError(404, 'This PO has no such stock booking.');
+    const booked = round3(matches.reduce((n, s) => n + s.qty, 0));
+    if (qty > booked + EPS) throw new HttpError(400, `Only ${booked} is booked on ${poNo}.`);
+    const delta = round3(qty - matches.reduce((n, s) => n + (s.usedQty || 0), 0));
+    if (Math.abs(delta) <= EPS) return res.json({ ok: true });
+
+    const field = bucket === 'Own' ? 'reservedQty' : 'releasedUsedQty';
+    const ctx = { by: whoIs(req.currentUser), poId: po._id, poNo, buyer: po.customer, note: `Booked stock used set to ${qty}` };
+    const move = (d) =>
+      BulkMaterialStock.updateOne(
+        { _id: stockId, ...(d > 0 ? { [field]: { $gte: round3(d - EPS) } } : { bookedUsedQty: { $gte: round3(-d - EPS) } }) },
+        { $inc: { [field]: -d, bookedUsedQty: d }, $push: { ledger: ledgerEntry('Issue', bucket, d, ctx) } }
+      );
+    if (!(await move(delta)).matchedCount) throw new HttpError(409, 'The stock changed. Reload and try again.');
+
+    let left = qty;
+    matches.forEach((s) => {
+      s.usedQty = round3(Math.min(s.qty, left));
+      left = round3(left - s.usedQty);
+    });
+    try {
+      await po.save();
+    } catch (error) {
+      await move(-delta);
+      throw error;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /bulk/stock/reopen-season  body: { styleNo, modelCode, season } */
+@@END
+@@FILE backend/controllers/McControllers/bulkStockController.js
+@@FIND
+issueStock,
+  reopenSeason,
+};
+@@REPLACE
+issueStock,
+  useBookedStock,
+  reopenSeason,
+};
+@@END
+@@FILE backend/routes/route.js
+@@FIND
+router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
+@@REPLACE
+router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
+router.post('/bulk/stock/use-booked', authMiddleware, oneAtATime, bulkStock.useBookedStock);
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+orderQty: b.qty,
+@@REPLACE
+orderQty: b.qty,
+        seasonEnded: Boolean(s.seasonCompletedAt),
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+.filter((g) => g.status !== 'CAD')
+@@REPLACE
+.filter((g) => g.status !== 'CAD' && !g.seasonEnded)
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+const n = validReceipts(po).length;
+@@REPLACE
+if ((po.lines || []).some((l) => usedSources(l).length)) {
+    throw new HttpError(409, `${po.poNo} has booked stock marked as used. Set that used quantity to 0 before you ${action} the PO.`);
+  }
+  const n = validReceipts(po).length;
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+const plainSources = (line) => (line.stockSources || []).map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.qty }));
+@@REPLACE
+// Booked stock that is not used yet: only this can go back to the pool.
+const plainSources = (line) =>
+  (line.stockSources || [])
+    .map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: round3(s.qty - (s.usedQty || 0)) }))
+    .filter((s) => s.qty > EPS);
+const usedSources = (line) =>
+  (line.stockSources || [])
+    .filter((s) => s.usedQty > EPS)
+    .map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.usedQty, usedQty: s.usedQty }));
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+const delta = round3(total - D);
+@@REPLACE
+if (info.bom.seasonEnded && total > D + EPS) throw new HttpError(409, 'This season is ended. The line cannot be increased.');
+      const delta = round3(total - D);
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+const give = round3(S - newS);
+@@REPLACE
+const used = round3(usedSources(line).reduce((n, s) => n + s.qty, 0));
+        if (newS < used - EPS) throw new HttpError(409, `${line.materialName}: ${used} of the booked stock is already used.`);
+        const give = round3(S - newS);
+@@END
+@@FILE backend/controllers/McControllers/bulkPoController.js
+@@FIND
+line.stockSources = sources;
+@@REPLACE
+line.stockSources = mergeSources(usedSources(line), sources);
+@@END
+@@FILE backend/controllers/McControllers/bulkReceivingController.js
+@@FIND
+const newQty = validQty(req.body.qty);
+@@REPLACE
+if (req.body.qty === '' || req.body.qty === null) throw new HttpError(400, 'Enter the received quantity.');
+      const newQty = Number(req.body.qty) === 0 ? 0 : validQty(req.body.qty); // 0 = remove a wrong receipt
+@@END
+@@FILE backend/controllers/McControllers/bulkReceivingController.js
+@@FIND
+r.qty = newQty;
+@@REPLACE
+r.qty = newQty;
+      if (newQty === 0) {
+        r.expectedQty = 0;
+        r.ata = null;
+      }
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-material-receiving-store/page.js
+@@FIND
+const todayISO = () => new Date().toISOString().slice(0, 10);
+@@REPLACE
+const todayISO = () => new Date().toLocaleDateString('en-CA'); // local date, not UTC
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-material-receiving-store/page.js
+@@FIND
+const { poId: id, receiptId, supplierInvoiceNo, inDate: date, qty } = editing;
+@@REPLACE
+const { poId: id, receiptId, supplierInvoiceNo, inDate: date, qty } = editing;
+      if (String(qty).trim() === '') throw new Error('Enter the received quantity.');
+      if (Number(qty) === 0 && !window.confirm('Set this receipt to 0? It will leave the history list.')) return;
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+const used = Number(r.issuedQty || 0);
+@@REPLACE
+const ownUsed = Number(r.issuedQty || 0);
+    const used = Math.round((ownUsed + Number(r.bookedUsedQty || 0)) * 1000) / 1000;
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+received, used, free, kept });
+@@REPLACE
+received, used, ownUsed, free, kept });
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+const toggleSeason = (l) => {
+@@REPLACE
+const saveBooked = (e, l, po) => {
+    e.preventDefault();
+    const qty = new FormData(e.currentTarget).get('qty');
+    act('/bulk/stock/use-booked', { stockId: po.stockId, bucket: po.bucket, poNo: po.poNo, qty }, `Used quantity of ${po.poNo} saved for ${l.articleCode}.`);
+  };
+
+  const toggleSeason = (l) => {
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+: ''}: {fmt(po.qty)} {unitLabel(l.unit)}
+@@REPLACE
+: ''}: {fmt(po.qty)} {unitLabel(l.unit)}{po.usedQty > 0 ? `, used ${fmt(po.usedQty)}` : ''}
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+<form key={l.used} onSubmit
+@@REPLACE
+<form key={l.ownUsed} onSubmit
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+>Total used so far</label>
+@@REPLACE
+>Used from unbooked stock (total)</label>
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+defaultValue={l.used}
+@@REPLACE
+defaultValue={l.ownUsed}
+@@END
+@@FILE frontend/app/(MC-Pages)/mc-stock-management/page.js
+@@FIND
+<button type="button" onClick={() => toggleSeason(l)}
+@@REPLACE
+{l.reservedBy.filter((po) => po.bucket !== 'Received').map((po) => (
+                                <form key={`${po.poNo}-${po.bucket}-${po.usedQty}`} onSubmit={(e) => saveBooked(e, l, po)} className="flex items-center gap-2">
+                                  <label>Used from {po.poNo} booking (total)</label>
+                                  <input name="qty" type="number" min={0} step="any" required defaultValue={po.usedQty || 0} aria-label={`Used from ${po.poNo}`} className={`${input} w-28 text-right`} />
+                                  <button type="submit" disabled={busy} className={btn}>Save</button>
+                                </form>
+                              ))}
+                              <button type="button" onClick={() => toggleSeason(l)}
+@@END
