@@ -666,9 +666,24 @@ async function listStockSummary(req, res, next) {
       .sort({ styleNo: 1, modelCode: 1, season: 1 })
       .lean();
     const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)).filter(Boolean))];
+    // Ledger is read only to show which PO reserved the material (Reserve - Unreserve per PO).
     const docs = styleNos.length
-      ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } }).select('-ledger').lean()
+      ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } })
+          .select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty releasedUsedQty ledger.type ledger.bucket ledger.qty ledger.poNo')
+          .lean()
       : [];
+    const reservedByOf = (d) => {
+      const map = new Map();
+      for (const e of d?.ledger || []) {
+        if (!e.poNo || (e.type !== 'Reserve' && e.type !== 'Unreserve')) continue;
+        const k = `${e.poNo}|${e.bucket || 'Own'}`;
+        const qty = (e.type === 'Reserve' ? 1 : -1) * (Number(e.qty) || 0);
+        map.set(k, round3((map.get(k) || 0) + qty));
+      }
+      return [...map.entries()]
+        .filter(([, qty]) => qty > EPS)
+        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty) }));
+    };
     const docOf = (s, articleCode) =>
       docs.find(
         (d) =>
@@ -714,6 +729,7 @@ async function listStockSummary(req, res, next) {
             reservedQty: round3(d?.reservedQty || 0),
             releasedUsedQty: round3(d?.releasedUsedQty || 0),
             issuedQty: round3(d?.issuedQty || 0),
+            reservedBy: reservedByOf(d),
             availableQty: d ? freeOf(d, completed, poTotals) : 0,
           });
         }

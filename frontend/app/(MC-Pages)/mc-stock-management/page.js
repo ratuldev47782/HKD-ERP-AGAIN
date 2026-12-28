@@ -31,6 +31,9 @@ function toLines(rows) {
     const line = map.get(key);
     if (line) {
       if (r.item && !line.items.includes(r.item)) line.items.push(r.item);
+      for (const po of r.reservedBy || []) {
+        if (!line.reservedBy.some((x) => x.poNo === po.poNo && x.bucket === po.bucket)) line.reservedBy.push(po);
+      }
       continue;
     }
     const received = Number(r.receivedQty || 0);
@@ -38,7 +41,7 @@ function toLines(rows) {
     const free = Number(r.availableQty || 0);
     // Received but not used and not free: reserved for a PO.
     const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
-    map.set(key, { ...r, key, items: r.item ? [r.item] : [], received, used, free, kept });
+    map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, used, free, kept });
   }
   return [...map.values()];
 }
@@ -201,7 +204,18 @@ function StockPage({ user }) {
                         <td className={`${td} ${num}`}>{fmt(l.wastage)}</td>
                         <td className={`${td} ${num}`}>{fmt(l.received)} {unitLabel(l.unit)}</td>
                         <td className={`${td} ${num}`}>{fmt(l.used)}</td>
-                        <td className={`${td} ${num}`}>{fmt(l.kept)}</td>
+                        <td className={`${td} ${num}`}>
+                          {fmt(l.kept)}
+                          {l.reservedBy.length ? (
+                            <div className="mt-1 text-left text-xs font-normal text-zinc-500">
+                              {l.reservedBy.map((po) => (
+                                <div key={`${po.poNo}-${po.bucket}`}>
+                                  {po.poNo}{po.bucket === 'Released' ? ' (free pool)' : ''}: {fmt(po.qty)} {unitLabel(l.unit)}
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </td>
                         <td className={`${td} ${num} bg-teal-50 font-semibold ${l.free > 0 ? 'text-teal-800' : 'text-zinc-500'}`}>{fmt(l.free)} {unitLabel(l.unit)}</td>
                         <td className={`${td} text-right`}>
                           <button type="button" onClick={() => setOpen(open === l.key ? null : l.key)} aria-expanded={open === l.key} className={btn}>
