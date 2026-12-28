@@ -75,8 +75,10 @@ async function getTracking(req, res, next) {
 
     const boms = groups.map((g) => {
       const rowIds = new Set(g.bomRows.map((r) => r.rowId));
-      // POs of this BOM: at least one line of this BOM with a qty to buy.
-      const bomPos = pos.filter((po) => po.lines.some((l) => rowIds.has(l.rowId) && round3(l.qty) > EPS));
+      // POs of this BOM: at least one line of this BOM with a qty to buy or stock booked.
+      const bomPos = pos.filter((po) =>
+        po.lines.some((l) => rowIds.has(l.rowId) && (round3(l.qty) > EPS || round3(l.stockQty || 0) > EPS))
+      );
       const poList = bomPos.map((po) => ({
         poId: String(po._id),
         poNo: po.poNo,
@@ -180,8 +182,8 @@ async function getTracking(req, res, next) {
         orderedQty: r.orderedQty,
         remainingQty: r.remainingQty,
         pos: (r.previousPos || [])
-          .filter((p) => round3(p.qty) > EPS)
-          .map((p) => ({ poId: p.poId, poNo: p.poNo, qty: p.qty, unitPrice: p.unitPrice || 0 })),
+          .filter((p) => round3(p.qty) > EPS || round3(p.stockQty || 0) > EPS)
+          .map((p) => ({ poId: p.poId, poNo: p.poNo, qty: p.qty, stockQty: p.stockQty || 0, unitPrice: p.unitPrice || 0 })),
       }));
 
       return {

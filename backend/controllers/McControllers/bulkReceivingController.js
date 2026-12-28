@@ -314,6 +314,7 @@ async function createReceipts(req, res, next) {
 async function updateReceipt(req, res, next) {
   try {
     const po = await findBulkPo(req.params.poId);
+    if (po.status !== 'Active') throw new HttpError(409, 'A cancelled PO cannot receive or edit material.');
     const r = po.receipts.find((x) => x.receiptId === req.params.receiptId);
     if (!r) throw new HttpError(404, 'Receiving entry not found.');
     if (r.voided) throw new HttpError(409, 'A voided entry cannot be edited.');
@@ -330,6 +331,9 @@ async function updateReceipt(req, res, next) {
     }
     if (req.body.qty !== undefined) {
       const newQty = validQty(req.body.qty);
+      const poLine = po.lines.find((x) => x.rowId === r.rowId);
+      if (!poLine) throw new HttpError(400, 'A material does not belong to this PO.');
+      if (!(poLine.qty > 0)) throw new HttpError(400, 'This material is fully covered by stock.');
       const less = round3((Number(r.qty) || 0) - newQty);
       if (less > EPS) {
         const key = (v) => String(v || '').trim().toUpperCase();

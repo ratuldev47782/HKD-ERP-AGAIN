@@ -210,7 +210,7 @@ function StockPage({ user }) {
                             <div className="mt-1 text-left text-xs font-normal text-zinc-500">
                               {l.reservedBy.map((po) => (
                                 <div key={`${po.poNo}-${po.bucket}`}>
-                                  {po.poNo}{po.bucket === 'Released' ? ' (free pool)' : ''}: {fmt(po.qty)} {unitLabel(l.unit)}
+                                  {po.poNo}{po.bucket === 'Released' ? ' (free pool)' : po.bucket === 'Received' ? ' (received)' : ''}: {fmt(po.qty)} {unitLabel(l.unit)}
                                 </div>
                               ))}
                             </div>

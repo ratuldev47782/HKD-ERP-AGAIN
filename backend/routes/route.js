@@ -116,15 +116,15 @@ router.delete('/sales/styles/:id', authMiddleware, salesStyleController.deleteSt
 // ---- Sales: Booking / BOM Management ----
 router.get('/sales/booking', authMiddleware, bookingBomController.listBookingStyles);
 router.get('/sales/boms/dev-materials', authMiddleware, bookingBomController.listDevMaterials);
-router.post('/sales/boms', authMiddleware, bookingBomController.createBom);
+router.post('/sales/boms', authMiddleware, oneAtATime, bookingBomController.createBom);
 router.put('/sales/boms/:bomId', authMiddleware, oneAtATime, bookingBomController.saveBom);
-router.patch('/sales/boms/:bomId/cad', authMiddleware, bookingBomController.sendBomToCad);
+router.patch('/sales/boms/:bomId/cad', authMiddleware, oneAtATime, bookingBomController.sendBomToCad);
 router.delete('/sales/boms/:bomId', authMiddleware, oneAtATime, bookingBomController.deleteBom);
 
 // ---- CAD Bulk Production (BOMs that Sales sent with CAD Proceed) ----
 router.get('/cad/boms', authMiddleware, cadBomController.listCadBoms);
-router.put('/cad/boms/:bomId', authMiddleware, cadBomController.saveConsumption);
-router.patch('/cad/boms/:bomId/proceed', authMiddleware, cadBomController.proceedToSales);
+router.put('/cad/boms/:bomId', authMiddleware, oneAtATime, cadBomController.saveConsumption);
+router.patch('/cad/boms/:bomId/proceed', authMiddleware, oneAtATime, cadBomController.proceedToSales);
 
 // ---- CAD Sample Development (Tackpack, status form, notifications) ----
 router.get('/cad/tackpacks', authMiddleware, cadTackpackController.listCadTackpacks);
@@ -142,9 +142,9 @@ router.post('/requisitions/:id/reject', authMiddleware, requisitionController.re
 
 // ---- MC: bulk Purchase Orders and Order Tracking ----
 router.get('/bulk/po/customers', authMiddleware, bulkPo.listCustomers);
-router.get('/bulk/po/suppliers', authMiddleware, bulkPo.listSuppliers);
-router.get('/bulk/po/seasons', authMiddleware, bulkPo.listSeasons);
-router.get('/bulk/po/materials', authMiddleware, bulkPo.listMaterials);
+router.get('/bulk/po/suppliers', authMiddleware, oneAtATime, bulkPo.listSuppliers);
+router.get('/bulk/po/seasons', authMiddleware, oneAtATime, bulkPo.listSeasons);
+router.get('/bulk/po/materials', authMiddleware, oneAtATime, bulkPo.listMaterials);
 router.get('/bulk/po', authMiddleware, bulkPo.listPos);
 router.post('/bulk/po', authMiddleware, oneAtATime, bulkPo.createPo);
 router.patch('/bulk/po/:id/line', authMiddleware, oneAtATime, bulkPo.updatePoLine);
@@ -152,23 +152,23 @@ router.patch('/bulk/po/:id/cancel', authMiddleware, oneAtATime, bulkPo.cancelPo)
 router.delete('/bulk/po/:id', authMiddleware, oneAtATime, bulkPo.deletePo);
 
 // ---- MC: Bulk Material Receiving Store ----
-router.get('/bulk/receiving/pos', authMiddleware, bulkReceiving.listReceivablePos);
-router.get('/bulk/receiving', authMiddleware, bulkReceiving.listReceipts);
+router.get('/bulk/receiving/pos', authMiddleware, oneAtATime, bulkReceiving.listReceivablePos);
+router.get('/bulk/receiving', authMiddleware, oneAtATime, bulkReceiving.listReceipts);
 router.post('/bulk/receiving', authMiddleware, oneAtATime, bulkReceiving.createReceipts);
 router.patch('/bulk/receiving/:poId/:receiptId', authMiddleware, oneAtATime, bulkReceiving.updateReceipt);
 router.delete('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.voidReceipt);
 
 // ---- MC: Bulk Stock Management (bulk stock only, separate from Development) ----
-router.get('/bulk/stock/records', authMiddleware, bulkStock.listStockRecords);
-router.get('/bulk/stock/materials', authMiddleware, bulkStock.listStockMaterials);
-router.get('/bulk/stock/by-article', authMiddleware, bulkStock.listStockByArticle);
-router.get('/bulk/stock/summary', authMiddleware, bulkStock.listStockSummary);
+router.get('/bulk/stock/records', authMiddleware, oneAtATime, bulkStock.listStockRecords);
+router.get('/bulk/stock/materials', authMiddleware, oneAtATime, bulkStock.listStockMaterials);
+router.get('/bulk/stock/by-article', authMiddleware, oneAtATime, bulkStock.listStockByArticle);
+router.get('/bulk/stock/summary', authMiddleware, oneAtATime, bulkStock.listStockSummary);
 router.post('/bulk/stock/complete-season', authMiddleware, oneAtATime, bulkStock.completeSeason);
 router.post('/bulk/stock/issue', authMiddleware, oneAtATime, bulkStock.issueStock);
 router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
 router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking/invoice', authMiddleware, bulkTracking.lookupInvoice);
-router.get('/bulk/tracking', authMiddleware, bulkTracking.getTracking);
-router.put('/bulk/tracking/row', authMiddleware, bulkTracking.saveTrackingRow);
+router.get('/bulk/tracking', authMiddleware, oneAtATime, bulkTracking.getTracking);
+router.put('/bulk/tracking/row', authMiddleware, oneAtATime, bulkTracking.saveTrackingRow);
 
 module.exports = router;

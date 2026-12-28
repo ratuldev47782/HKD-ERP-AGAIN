@@ -33,7 +33,7 @@ const crypto = require('crypto');
 
 const { BulkStyle, DevelopmentBom, BulkPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { norm, round3 } = require('../DevelopmentControllers/requirements');
+const { EPS, norm, round3, calcRequiredExact } = require('../DevelopmentControllers/requirements');
 const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
 
 /** Sales BOM rows are bought on Bulk (MC) POs: rowId -> { qty: PO qty, stock: booked from stock }. */
@@ -291,8 +291,9 @@ async function rowsOnPo(rowIds) {
   return out;
 }
 
-async function checkBomChange(before, after) {
+async function checkBomChange(before, after, bomQty) {
   const used = await rowsOnPo(before.map((r) => r.rowId));
+  const committedRows = await orderedByRow(before.filter((r) => used.has(r.rowId)).map((r) => r.rowId));
   for (const old of before) {
     const poNo = used.get(old.rowId);
     if (!poNo) continue;
@@ -300,6 +301,15 @@ async function checkBomChange(before, after) {
     if (!now) throw new HttpError(409, `"${old.materialName}" is on ${poNo}. Cancel or delete that PO before you remove this row.`);
     if (['articleCode', 'unit', 'supplier'].some((k) => norm(now[k]) !== norm(old[k]))) {
       throw new HttpError(409, `"${old.materialName}" is on ${poNo}. Its article code, unit and supplier cannot be changed.`);
+    }
+    const committed = round3((committedRows.get(old.rowId)?.qty || 0) + (committedRows.get(old.rowId)?.stock || 0));
+    const oldRequired = calcRequiredExact(old, bomQty);
+    const required = calcRequiredExact(now, bomQty);
+    if (required < oldRequired - EPS && required < committed - EPS) {
+      throw new HttpError(
+        409,
+        `"${old.materialName}" is on ${poNo}. Its required quantity (${required}) cannot be lower than the quantity already on active POs including stock bookings (${committed}).`
+      );
     }
   }
 
@@ -331,7 +341,7 @@ async function saveBom(req, res, next) {
     const isFirstBom = style.boms.length > 0 && String(style.boms[0]._id) === String(bom._id);
     const before = bom.rows.map((r) => r.toObject());
     const after = readRows(req.body || {}, bom.rows, !isFirstBom);
-    await checkBomChange(before, after);
+    await checkBomChange(before, after, bom.qty);
     bom.rows = after;
     await style.save();
 

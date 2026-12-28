@@ -21,7 +21,7 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
-const { BulkStyle, BulkPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
+const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
 const { EPS, norm, round3, calcRequiredExact, calcNeed } = require('../DevelopmentControllers/requirements');
 const stock = require('./bulkStockController');
@@ -100,8 +100,8 @@ async function poLinesByRowBulk(rowIds) {
  */
 async function loadBoms(filter = {}) {
   const styles = await BulkStyle.find(filter);
-  let changed = false;
   for (const s of styles) {
+    let changed = false;
     s.boms.forEach((b) =>
       b.rows.forEach((r) => {
         if (!r.rowId) {
@@ -216,9 +216,17 @@ async function loadTrackingBom(bomId) {
 async function nextPoNo(type = 'PO-BLK') {
   const d = new Date();
   const prefix = `${type}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
-  const last = await BulkPurchaseOrder.findOne({ poNo: new RegExp(`^${prefix}`) }).sort({ poNo: -1 }).select('poNo').lean();
-  const n = last ? Number(last.poNo.slice(prefix.length)) + 1 : 1;
-  return `${prefix}${String(n).padStart(4, '0')}`;
+  const rx = new RegExp(`^${prefix}`);
+  const [pos, ledgerNos] = await Promise.all([
+    BulkPurchaseOrder.find({ poNo: rx }).select('poNo').lean(),
+    BulkMaterialStock.distinct('ledger.poNo', { 'ledger.poNo': rx }),
+  ]);
+  let max = 0;
+  for (const poNo of [...pos.map((p) => p.poNo), ...(ledgerNos || [])]) {
+    const n = Number(String(poNo).slice(prefix.length));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `${prefix}${String(max + 1).padStart(4, '0')}`;
 }
 
 async function listCustomers(req, res, next) {
@@ -437,7 +445,13 @@ async function createPo(req, res, next) {
         });
         return res.status(201).json({ po: toClient(po.toObject()) });
       } catch (error) {
-        for (const r of reservations) await stock.unreserve(r.sources, r.ctx, 'Rollback: PO was not saved').catch(() => {});
+        if (reservations.length) {
+          try {
+            await releaseReservations(reservations, 'Rollback: PO was not saved');
+          } catch (rollbackError) {
+            throw new HttpError(500, `${error.message} ${rollbackError.message}`);
+          }
+        }
         if (error.code === 11000 && error.keyPattern?.poNo) continue;
         throw error;
       }
@@ -495,6 +509,39 @@ function mergeSources(a, b) {
   return out;
 }
 
+/** Release several reservation jobs. If one fails, the jobs already released are restored. */
+async function releaseReservations(jobs, note) {
+  const done = [];
+  try {
+    for (const job of jobs) {
+      await stock.unreserve(job.sources, job.ctx, note);
+      done.push(job);
+    }
+  } catch (error) {
+    if (done.length) {
+      try {
+        await restoreReservations(done, 'Rollback: stock change failed');
+      } catch (rollbackError) {
+        throw new HttpError(500, `${error.message} ${rollbackError.message}`);
+      }
+    }
+    throw error;
+  }
+}
+
+/** Put back several reservation jobs that were released before a PO change failed. */
+async function restoreReservations(jobs, note) {
+  let firstError = null;
+  for (const job of [...jobs].reverse()) {
+    try {
+      await stock.restoreReserved(job.sources, job.ctx, note);
+    } catch (error) {
+      if (!firstError) firstError = error;
+    }
+  }
+  if (firstError) throw firstError;
+}
+
 /**
  * Edit one line of an ACTIVE bulk PO.
  * body.totalQty = new line total (stock adjusted + PO qty). The reservation is recalculated:
@@ -506,6 +553,7 @@ function mergeSources(a, b) {
  */
 async function updatePoLine(req, res, next) {
   let extra = null;
+  let released = null;
   try {
     const po = await findOwnPo(req);
     if (!isOwnerOrAdmin(po, req.currentUser)) throw new HttpError(403, 'Only the person who created this PO or an admin can edit it.');
@@ -514,9 +562,6 @@ async function updatePoLine(req, res, next) {
     const rowId = String(req.body.rowId || '');
     const line = po.lines.find((l) => l.rowId === rowId);
     if (!line) throw new HttpError(404, 'Material line not found in this PO.');
-
-    let returned = [];
-    let ctx = null;
 
     if (req.body.totalQty !== undefined) {
       const total = round3(Number(req.body.totalQty));
@@ -532,8 +577,10 @@ async function updatePoLine(req, res, next) {
         throw new HttpError(400, `${line.styleNo} / ${line.materialName}: total ${total} is more than the BOM still allows (${maxTotal}).`);
       }
 
+      const got = round3(validReceipts(po).filter((r) => r.rowId === rowId).reduce((n, r) => n + Number(r.qty || 0), 0));
+
       const delta = round3(total - D);
-      ctx = {
+      const ctx = {
         by: whoIs(req.currentUser),
         poId: po._id,
         poNo: po.poNo,
@@ -550,16 +597,23 @@ async function updatePoLine(req, res, next) {
       let newS = S;
       let newQ = Q;
       let sources = plainSources(line);
+      let returned = [];
       if (delta > EPS) {
         if (!line.articleCode) throw new HttpError(400, 'This line has no Article Code.');
         const r = await stock.reserve(linePoolKey, delta, ctx);
-        extra = { sources: r.sources, ctx };
+        if (r.sources.length) extra = { sources: r.sources, ctx };
         newS = round3(S + r.qty);
         newQ = round3(Q + delta - r.qty);
         sources = mergeSources(sources, r.sources);
       } else if (delta < -EPS) {
-        newQ = Math.max(round3(total - S), 0);
+        // Reducing the line total first lowers the PO qty down to the received qty
+        // (never below the qty already received); any further reduction releases stock.
+        const floorQ = Math.min(Q, got);
+        newQ = Math.max(floorQ, round3(total - S));
         newS = round3(total - newQ);
+        if (newS < -EPS) {
+          throw new HttpError(409, `${line.materialName}: ${got} is already received, so the line total cannot be less than that.`);
+        }
         const give = round3(S - newS);
         if (give > EPS) {
           const split = splitSources(sources, give);
@@ -568,14 +622,18 @@ async function updatePoLine(req, res, next) {
         }
       }
 
-      const got = round3(validReceipts(po).filter((r) => r.rowId === rowId).reduce((n, r) => n + r.qty, 0));
-      if (newQ < Q - EPS && newQ < got - EPS) {
-        throw new HttpError(409, `${line.materialName}: ${got} is already received, so the PO qty cannot be less than that.`);
+      if (newQ > EPS && !po.shippingTerm) {
+        if (extra) {
+          const ex = extra;
+          extra = null;
+          await stock.unreserve(ex.sources, ex.ctx, 'Rollback: not enough free stock');
+        }
+        throw new HttpError(409, 'Not enough free stock. Make a purchase order for the extra quantity.');
       }
 
-      if (newQ > EPS && !po.shippingTerm) {
-        if (extra) await stock.unreserve(extra.sources, extra.ctx, 'Rollback: not enough free stock');
-        throw new HttpError(409, 'Not enough free stock. Make a purchase order for the extra quantity.');
+      if (returned.length) {
+        await stock.unreserve(returned, ctx, 'PO quantity reduced');
+        released = { sources: returned, ctx };
       }
 
       line.qty = newQ;
@@ -606,11 +664,30 @@ async function updatePoLine(req, res, next) {
     try {
       await po.save();
       extra = null;
+      released = null;
     } catch (error) {
-      if (extra) await stock.unreserve(extra.sources, extra.ctx, 'Rollback: PO line was not saved').catch(() => {});
+      let rollbackError = null;
+      if (extra) {
+        const ex = extra;
+        extra = null;
+        try {
+          await stock.unreserve(ex.sources, ex.ctx, 'Rollback: PO line was not saved');
+        } catch (e) {
+          rollbackError = e;
+        }
+      }
+      if (released) {
+        const rb = released;
+        released = null;
+        try {
+          await stock.restoreReserved(rb.sources, rb.ctx, 'Rollback: PO line was not saved');
+        } catch (e) {
+          rollbackError = rollbackError || e;
+        }
+      }
+      if (rollbackError) throw new HttpError(500, `${error.message} ${rollbackError.message}`);
       throw error;
     }
-    if (returned.length) await stock.unreserve(returned, ctx, 'PO quantity reduced');
 
     res.json({ po: toClient(po.toObject()) });
   } catch (error) {
@@ -632,32 +709,49 @@ async function cancelPo(req, res, next) {
       const sources = plainSources(l);
       if (!sources.length) return;
       jobs.push({
+        line: l,
         sources,
         ctx: { by, poId: po._id, poNo: po.poNo, buyer: po.customer, rowId: l.rowId, styleNo: l.styleNo, modelCode: l.modelCode, season: l.season, note: 'PO cancelled' },
+        adjustment: {
+          adjId: crypto.randomUUID(),
+          kind: 'Cancel',
+          rowId: l.rowId,
+          buyer: po.customer,
+          articleCode: l.articleCode,
+          season: l.season,
+          styleNo: l.styleNo,
+          modelCode: l.modelCode,
+          materialName: l.materialName,
+          requiredQty: l.requiredQty,
+          adjustedQty: -round3(l.stockQty || 0),
+          newPoQty: 0,
+          at: new Date(),
+          by: by.username,
+        },
       });
-      po.stockAdjustments.push({
-        adjId: crypto.randomUUID(),
-        kind: 'Cancel',
-        rowId: l.rowId,
-        buyer: po.customer,
-        articleCode: l.articleCode,
-        season: l.season,
-        styleNo: l.styleNo,
-        modelCode: l.modelCode,
-        materialName: l.materialName,
-        requiredQty: l.requiredQty,
-        adjustedQty: -round3(l.stockQty || 0),
-        newPoQty: 0,
-        at: new Date(),
-        by: by.username,
-      });
-      l.stockSources = [];
     });
 
+    // Return the stock first, then save the cancelled PO. If the save fails, put the exact
+    // same reservations back so the PO and the stock ledger never get out of step.
+    await releaseReservations(jobs, 'PO cancelled');
+    for (const j of jobs) {
+      po.stockAdjustments.push(j.adjustment);
+      j.line.stockSources = [];
+    }
     po.status = 'Cancelled';
     po.cancelledAt = new Date();
-    await po.save();
-    for (const j of jobs) await stock.unreserve(j.sources, j.ctx, 'PO cancelled');
+    try {
+      await po.save();
+    } catch (error) {
+      let rollbackError = null;
+      try {
+        await restoreReservations(jobs, 'Rollback: PO was not cancelled');
+      } catch (e) {
+        rollbackError = e;
+      }
+      if (rollbackError) throw new HttpError(500, `${error.message} ${rollbackError.message}`);
+      throw error;
+    }
     res.json({ po: toClient(po.toObject()) });
   } catch (error) {
     next(error);
@@ -678,8 +772,19 @@ async function deletePo(req, res, next) {
       }))
       .filter((j) => j.sources.length);
 
-    await po.deleteOne();
-    for (const j of jobs) await stock.unreserve(j.sources, j.ctx, 'PO deleted');
+    await releaseReservations(jobs, 'PO deleted');
+    try {
+      await po.deleteOne();
+    } catch (error) {
+      let rollbackError = null;
+      try {
+        await restoreReservations(jobs, 'Rollback: PO was not deleted');
+      } catch (e) {
+        rollbackError = e;
+      }
+      if (rollbackError) throw new HttpError(500, `${error.message} ${rollbackError.message}`);
+      throw error;
+    }
     res.json({ ok: true });
   } catch (error) {
     next(error);

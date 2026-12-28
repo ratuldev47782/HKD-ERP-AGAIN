@@ -19,7 +19,7 @@
 
 const { BulkStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { round3 } = require('../DevelopmentControllers/requirements');
+const { EPS, round3, calcRequiredExact } = require('../DevelopmentControllers/requirements');
 const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
 
 /** Sales BOM rows are bought on Bulk (MC) POs: rowId -> { qty: PO qty, stock: booked from stock }. */
@@ -125,6 +125,23 @@ async function saveConsumption(req, res, next) {
       const w = Number(r.wastage);
       if (Number.isNaN(w) || w < 0 || w > 100) throw new HttpError(400, 'Wastage % must be between 0 and 100.');
       wastages.set(r.rowId, w);
+    }
+
+    const committed = await orderedByRow(bom.rows.map((r) => r.rowId));
+    for (const row of bom.rows) {
+      const next = {
+        consumption: values.has(row.rowId) ? values.get(row.rowId) : Number(row.consumption) || 0,
+        wastage: wastages.has(row.rowId) ? wastages.get(row.rowId) : Number(row.wastage) || 0,
+      };
+      const oldRequired = calcRequiredExact(row, bom.qty);
+      const newRequired = calcRequiredExact(next, bom.qty);
+      const onPos = round3((committed.get(row.rowId)?.qty || 0) + (committed.get(row.rowId)?.stock || 0));
+      if (newRequired < oldRequired - EPS && newRequired < onPos - EPS) {
+        throw new HttpError(
+          409,
+          `"${row.materialName}" already has ${onPos} on active POs (PO + stock booking). Its required quantity cannot be reduced to ${newRequired}.`
+        );
+      }
     }
 
     bom.rows.forEach((row) => {
