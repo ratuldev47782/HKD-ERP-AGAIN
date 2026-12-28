@@ -21,7 +21,7 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
-const { SalesStyle, DevelopmentPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
+const { BulkStyle, BulkPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
 const { EPS, norm, round3, calcRequiredExact, calcNeed } = require('../DevelopmentControllers/requirements');
 const stock = require('./bulkStockController');
@@ -35,8 +35,8 @@ const whoIs = stock.whoIs;
 async function orderedByRowBulk(rowIds) {
   const ids = [...new Set((rowIds || []).filter(Boolean))];
   if (!ids.length) return new Map();
-  const agg = await DevelopmentPurchaseOrder.aggregate([
-    { $match: { status: 'Active', orderType: 'Bulk', 'lines.rowId': { $in: ids } } },
+  const agg = await BulkPurchaseOrder.aggregate([
+    { $match: { status: 'Active', 'lines.rowId': { $in: ids } } },
     { $unwind: '$lines' },
     { $match: { 'lines.rowId': { $in: ids } } },
     { $group: { _id: '$lines.rowId', qty: { $sum: '$lines.qty' } } },
@@ -47,8 +47,8 @@ async function orderedByRowBulk(rowIds) {
 async function adjustedByRowBulk(rowIds) {
   const ids = [...new Set((rowIds || []).filter(Boolean))];
   if (!ids.length) return new Map();
-  const agg = await DevelopmentPurchaseOrder.aggregate([
-    { $match: { status: 'Active', orderType: 'Bulk', 'lines.rowId': { $in: ids } } },
+  const agg = await BulkPurchaseOrder.aggregate([
+    { $match: { status: 'Active', 'lines.rowId': { $in: ids } } },
     { $unwind: '$lines' },
     { $match: { 'lines.rowId': { $in: ids } } },
     { $group: { _id: '$lines.rowId', stockQty: { $sum: { $ifNull: ['$lines.stockQty', 0] } } } },
@@ -61,7 +61,7 @@ async function poLinesByRowBulk(rowIds) {
   const ids = [...new Set((rowIds || []).filter(Boolean))];
   const out = new Map();
   if (!ids.length) return out;
-  const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active', 'lines.rowId': { $in: ids } })
+  const pos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.rowId': { $in: ids } })
     .select('poNo supplier orderDate status lines receipts')
     .sort({ createdAt: 1 })
     .lean();
@@ -99,7 +99,7 @@ async function poLinesByRowBulk(rowIds) {
  * ordered, previous PO balance and free bulk stock pool come from the server data.
  */
 async function loadBoms(filter = {}) {
-  const styles = await SalesStyle.find(filter);
+  const styles = await BulkStyle.find(filter);
   let changed = false;
   for (const s of styles) {
     s.boms.forEach((b) =>
@@ -204,7 +204,7 @@ async function loadRowInfo(rowIds) {
 }
 
 async function loadTrackingBom(bomId) {
-  const found = SalesStyle.base.isValidObjectId(bomId) ? await loadBoms({ 'boms._id': bomId }) : [];
+  const found = BulkStyle.base.isValidObjectId(bomId) ? await loadBoms({ 'boms._id': bomId }) : [];
   const g = found.find((x) => x.bomId === bomId);
   if (!g) throw new HttpError(404, 'BOM not found.');
   return { bom: { ...g, rows: g.bomRows }, style: g };
@@ -216,14 +216,14 @@ async function loadTrackingBom(bomId) {
 async function nextPoNo(type = 'PO-BLK') {
   const d = new Date();
   const prefix = `${type}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
-  const last = await DevelopmentPurchaseOrder.findOne({ poNo: new RegExp(`^${prefix}`) }).sort({ poNo: -1 }).select('poNo').lean();
+  const last = await BulkPurchaseOrder.findOne({ poNo: new RegExp(`^${prefix}`) }).sort({ poNo: -1 }).select('poNo').lean();
   const n = last ? Number(last.poNo.slice(prefix.length)) + 1 : 1;
   return `${prefix}${String(n).padStart(4, '0')}`;
 }
 
 async function listCustomers(req, res, next) {
   try {
-    res.json({ customers: (await SalesStyle.distinct('customer')).filter(Boolean).sort() });
+    res.json({ customers: (await BulkStyle.distinct('customer')).filter(Boolean).sort() });
   } catch (error) {
     next(error);
   }
@@ -274,7 +274,7 @@ async function listMaterials(req, res, next) {
 
 async function listPos(req, res, next) {
   try {
-    const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk' }).sort({ createdAt: -1 }).lean();
+    const pos = await BulkPurchaseOrder.find({}).sort({ createdAt: -1 }).lean();
     res.json({ pos: pos.map(toClient) });
   } catch (error) {
     next(error);
@@ -419,9 +419,8 @@ async function createPo(req, res, next) {
           });
         }
 
-        const po = await DevelopmentPurchaseOrder.create({
+        const po = await BulkPurchaseOrder.create({
           _id: poId,
-          orderType: 'Bulk',
           poNo,
           customer,
           supplier,
@@ -454,9 +453,9 @@ async function createPo(req, res, next) {
 
 async function findOwnPo(req) {
   const { id } = req.params;
-  if (!DevelopmentPurchaseOrder.base.isValidObjectId(id)) throw new HttpError(404, 'Purchase order not found.');
-  const po = await DevelopmentPurchaseOrder.findById(id);
-  if (!po || po.orderType !== 'Bulk') throw new HttpError(404, 'Purchase order not found.');
+  if (!BulkPurchaseOrder.base.isValidObjectId(id)) throw new HttpError(404, 'Purchase order not found.');
+  const po = await BulkPurchaseOrder.findById(id);
+  if (!po) throw new HttpError(404, 'Purchase order not found.');
   return po;
 }
 

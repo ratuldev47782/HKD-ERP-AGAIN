@@ -19,7 +19,9 @@ BEFORE ADDING, MODIFYING, OR CREATING DATABASE COLLECTIONS.
 /**
  * backend/models/model.js: every Mongoose model of the project.
  * Collections: users, DevelopmentStyles, DevelopmentBOM, DevelopmentPurchaseOrders,
- * sales-Styles, DevelopmentMaterialStock, CADSampleDevelopment.
+ * DevelopmentMaterialStock, CADSampleDevelopment (Development only),
+ * BulkStyles, BulkPurchaseOrders, BulkMaterialStock (Bulk only, no link to Development).
+ * The only link: a bulk style is registered from an already developed R&D style.
  * A style is identified by styleNo + modelCode + season. Calculated quantities are not stored.
  */
 const { Schema, model, models } = require('mongoose');
@@ -269,9 +271,10 @@ const stockAdjustmentSchema = sub({
   at: { type: Date, default: Date.now },
   by: S(),
 });
-const purchaseOrderSchema = new Schema(
+const makePurchaseOrderSchema = (collection, orderType = 'Development') =>
+  new Schema(
   {
-    orderType: { type: String, enum: ['Development', 'Bulk'], default: 'Development' },
+    orderType: { type: String, enum: ['Development', 'Bulk'], default: orderType },
     poNo: req(30, { unique: true }),
     customer: req(80),
     supplier: req(120),
@@ -293,13 +296,18 @@ const purchaseOrderSchema = new Schema(
       validate: { validator: (v) => Array.isArray(v) && v.length > 0, message: 'Add at least one material line.' },
     },
   },
-  options('DevelopmentPurchaseOrders')
+  options(collection)
 );
-purchaseOrderSchema.index({ 'lines.rowId': 1 });
-purchaseOrderSchema.index({ 'lines.styleNo': 1, 'lines.modelCode': 1, 'lines.season': 1 });
-purchaseOrderSchema.index({ 'receipts.rowId': 1 });
+const addPoIndexes = (schema) => {
+  schema.index({ 'lines.rowId': 1 });
+  schema.index({ 'lines.styleNo': 1, 'lines.modelCode': 1, 'lines.season': 1 });
+  schema.index({ 'receipts.rowId': 1 });
+  return schema;
+};
+const purchaseOrderSchema = addPoIndexes(makePurchaseOrderSchema('DevelopmentPurchaseOrders'));
+const bulkPurchaseOrderSchema = addPoIndexes(makePurchaseOrderSchema('BulkPurchaseOrders', 'Bulk'));
 
-/* ---------- Sales styles ---------- */
+/* ---------- Bulk styles (Sales Style List, Bulk POs, Bulk Stock, Bulk Tracking) ---------- */
 const salesBomRowSchema = sub({
   rowId: rowId(),
   category: category(),
@@ -322,7 +330,8 @@ const salesBomSchema = new Schema(
   },
   { minimize: false }
 );
-const salesStyleSchema = new Schema(
+const makeBulkStyleSchema = (collection) =>
+  new Schema(
   {
     customer: req(80),
     brandName: req(80),
@@ -349,9 +358,10 @@ const salesStyleSchema = new Schema(
     boms: { type: [salesBomSchema], default: [] },
     bulkStock: { type: Map, of: Number, default: {} },
   },
-  options('sales-Styles')
+  options(collection)
 );
-salesStyleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true });
+const bulkStyleSchema = makeBulkStyleSchema('BulkStyles');
+bulkStyleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true });
 
 /* ---------- Development material stock ---------- */
 const stockLedgerSchema = sub({
@@ -469,10 +479,11 @@ module.exports = {
   DevelopmentStyle: models.DevelopmentStyle || model('DevelopmentStyle', styleSchema),
   DevelopmentBom: models.DevelopmentBom || model('DevelopmentBom', developmentBomSchema),
   DevelopmentPurchaseOrder: models.DevelopmentPurchaseOrder || model('DevelopmentPurchaseOrder', purchaseOrderSchema),
+  BulkPurchaseOrder: models.BulkPurchaseOrder || model('BulkPurchaseOrder', bulkPurchaseOrderSchema),
+  BulkStyle: models.BulkStyle || model('BulkStyle', bulkStyleSchema),
   DevelopmentMaterialStock: models.DevelopmentMaterialStock || model('DevelopmentMaterialStock', materialStockSchema),
   BulkMaterialStock: models.BulkMaterialStock || model('BulkMaterialStock', bulkMaterialStockSchema),
   MaterialRequisition: models.MaterialRequisition || model('MaterialRequisition', materialRequisitionSchema),
-  SalesStyle: models.SalesStyle || model('SalesStyle', salesStyleSchema),
   SHIPPING_TERMS,
   PAYMENT_TERMS,
   SHIP_TYPES,
@@ -486,8 +497,9 @@ module.exports = {
   bomRowSchema,
   developmentBomSchema,
   purchaseOrderSchema,
+  bulkPurchaseOrderSchema,
   poLineSchema,
   salesBomRowSchema,
   salesBomSchema,
-  salesStyleSchema,
+  bulkStyleSchema,
 };

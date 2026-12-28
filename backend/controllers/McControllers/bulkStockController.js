@@ -12,7 +12,7 @@
  *   releasedUsedQty   reserved by POs of any season after the season is ended (free stock)
  *
  * Bulk material belongs to its style + model + season until that season is ended
- * (SalesStyle.seasonCompletedAt). After that, all its material is free to use in ANY
+ * (BulkStyle.seasonCompletedAt). After that, all its material is free to use in ANY
  * season (matched by Article Code). Season end is per style + model + season, NOT per BOM.
  *
  * Actual free stock for a Bulk PO line (Style, Model, Season, Article A):
@@ -23,7 +23,7 @@
  */
 
 const crypto = require('crypto');
-const { BulkMaterialStock, DevelopmentPurchaseOrder, SalesStyle } = require('../../models/model');
+const { BulkMaterialStock, BulkPurchaseOrder, BulkStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3, norm } = require('../DevelopmentControllers/requirements');
 
@@ -73,8 +73,8 @@ function ledgerEntry(type, bucket, qty, ctx = {}) {
 
 /** Rebuild receivedQty of every BulkMaterialStock document from valid bulk PO receipts. */
 async function syncStockFromReceipts() {
-  const agg = await DevelopmentPurchaseOrder.aggregate([
-    { $match: { orderType: 'Bulk', status: 'Active' } },
+  const agg = await BulkPurchaseOrder.aggregate([
+    { $match: { status: 'Active' } },
     { $unwind: '$receipts' },
     { $match: { 'receipts.voided': { $ne: true }, 'receipts.qty': { $gt: 0 } } },
     {
@@ -131,7 +131,7 @@ async function syncStockFromReceipts() {
 
 /** Active Bulk PO ordered qty and valid received qty per pool key. */
 async function activePoTotals() {
-  const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active' })
+  const pos = await BulkPurchaseOrder.find({ status: 'Active' })
     .select('lines.styleNo lines.modelCode lines.season lines.articleCode lines.qty receipts.styleNo receipts.modelCode receipts.season receipts.articleCode receipts.qty receipts.voided')
     .lean();
   const poQty = new Map();
@@ -166,7 +166,7 @@ async function completedSet(keys) {
     });
   }
   if (!unique.size) return new Set();
-  const styles = await SalesStyle.find({
+  const styles = await BulkStyle.find({
     $or: [...unique.values()],
     seasonCompletedAt: { $ne: null },
   })
@@ -364,7 +364,7 @@ async function listStockRecords(req, res, next) {
     if (req.query.modelCode) filter.modelCode = rx(req.query.modelCode);
     if (req.query.season) filter.season = rx(req.query.season);
 
-    const styles = await SalesStyle.find(filter).sort({ styleNo: 1, modelCode: 1, season: 1 }).lean();
+    const styles = await BulkStyle.find(filter).sort({ styleNo: 1, modelCode: 1, season: 1 }).lean();
     const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)))];
     const docs = styleNos.length
       ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } }).select('-ledger').lean()
@@ -418,15 +418,14 @@ async function listStockMaterials(req, res, next) {
     if (!styleNo || !modelCode || !season) throw new HttpError(400, 'Style no, model and season are required.');
 
     await syncStockFromReceipts();
-    const style = await SalesStyle.findOne({ styleNo, modelCode, season }).lean();
+    const style = await BulkStyle.findOne({ styleNo, modelCode, season }).lean();
     if (!style || !(style.boms || []).length) throw new HttpError(404, 'No style record found for this style no, model and season.');
     const docs = await BulkMaterialStock.find({ styleNo, modelCode, season }).select('-ledger').lean();
     const docOf = (a) => docs.find((d) => norm(d.articleCode) === norm(a)) || null;
     const completed = new Set(style.seasonCompletedAt ? [styleKeyOf(style)] : []);
     const poTotals = await activePoTotals();
 
-    const pos = await DevelopmentPurchaseOrder.find({
-      orderType: 'Bulk',
+    const pos = await BulkPurchaseOrder.find({
       status: 'Active',
       'lines.styleNo': styleNo,
       'lines.modelCode': modelCode,
@@ -551,7 +550,7 @@ async function listStockMaterials(req, res, next) {
 async function listStockByArticle(req, res, next) {
   try {
     await syncStockFromReceipts();
-    const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active' })
+    const pos = await BulkPurchaseOrder.find({ status: 'Active' })
       .select(
         'poNo supplier orderDate status lines.rowId lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts.rowId receipts.styleNo receipts.modelCode receipts.season receipts.articleCode receipts.qty receipts.voided'
       )
@@ -657,6 +656,68 @@ async function listStockByArticle(req, res, next) {
 }
 
 /**
+ * GET /bulk/stock/summary — flat stock table: one row per bulk style material row.
+ * Columns: Buyer, Season, Style, Model, Item, Article Code, Color, Details, Supplier, Avail.
+ */
+async function listStockSummary(req, res, next) {
+  try {
+    await syncStockFromReceipts();
+    const styles = await BulkStyle.find({ 'boms.0': { $exists: true } })
+      .sort({ styleNo: 1, modelCode: 1, season: 1 })
+      .lean();
+    const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)).filter(Boolean))];
+    const docs = styleNos.length
+      ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } }).select('-ledger').lean()
+      : [];
+    const docOf = (s, articleCode) =>
+      docs.find(
+        (d) =>
+          norm(d.styleNo) === norm(s.styleNo) &&
+          norm(d.modelCode) === norm(s.modelCode) &&
+          norm(d.season) === norm(s.season) &&
+          norm(d.articleCode) === norm(articleCode)
+      ) || null;
+    const completed = new Set(styles.filter((s) => s.seasonCompletedAt).map((s) => styleKeyOf(s)));
+    const poTotals = await activePoTotals();
+
+    const rows = [];
+    for (const s of styles) {
+      for (const b of s.boms || []) {
+        for (const r of b.rows || []) {
+          const d = norm(r.articleCode) ? docOf(s, r.articleCode) : null;
+          rows.push({
+            key: `${s._id}|${b._id}|${r.rowId}`,
+            styleId: String(s._id),
+            bomId: String(b._id),
+            bomNo: b.bomNo || '',
+            rowId: r.rowId || '',
+            buyer: s.customer || '',
+            season: s.season,
+            styleNo: s.styleNo,
+            modelCode: s.modelCode,
+            item: r.materialName || '',
+            articleCode: r.articleCode || '',
+            color: r.materialColorName || '',
+            details: r.materialDescription || '',
+            supplier: r.supplier || '',
+            unit: r.unit || '',
+            completed: completed.has(styleKeyOf(s)),
+            receivedQty: round3(d?.receivedQty || 0),
+            reservedQty: round3(d?.reservedQty || 0),
+            releasedUsedQty: round3(d?.releasedUsedQty || 0),
+            issuedQty: round3(d?.issuedQty || 0),
+            availableQty: d ? freeOf(d, completed, poTotals) : 0,
+          });
+        }
+      }
+    }
+    res.json({ rows });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * POST /bulk/stock/complete-season  body: { styleNo, modelCode, season }
  * Ends the season of one style + model (not per BOM): all its bulk material becomes free
  * to use in any season. Repeating this is harmless.
@@ -668,7 +729,7 @@ async function completeSeason(req, res, next) {
     const season = norm(req.body.season);
     if (!styleNo || !modelCode || !season) throw new HttpError(400, 'Style no, model and season are required.');
 
-    const style = await SalesStyle.findOne({ styleNo, modelCode, season });
+    const style = await BulkStyle.findOne({ styleNo, modelCode, season });
     if (!style || !(style.boms || []).length) throw new HttpError(404, 'No style record found for this style no, model and season.');
     if (!style.seasonCompletedAt) {
       style.seasonCompletedAt = new Date();
@@ -736,7 +797,7 @@ async function issueStock(req, res, next) {
 async function reopenSeason(req, res, next) {
   try {
     const key = { styleNo: norm(req.body.styleNo), modelCode: norm(req.body.modelCode), season: norm(req.body.season) };
-    const style = await SalesStyle.findOne(key);
+    const style = await BulkStyle.findOne(key);
     if (!style || !style.seasonCompletedAt) throw new HttpError(409, 'This season is not ended.');
     if (await BulkMaterialStock.exists({ ...key, releasedUsedQty: { $gt: EPS } })) {
       throw new HttpError(409, 'Freed stock of this style is already booked. Cancel that booking first.');
@@ -762,6 +823,7 @@ module.exports = {
   listStockRecords,
   listStockMaterials,
   listStockByArticle,
+  listStockSummary,
   completeSeason,
   issueStock,
   reopenSeason,

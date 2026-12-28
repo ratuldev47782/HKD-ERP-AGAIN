@@ -22,7 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 
-const { SalesStyle, DevelopmentStyle } = require('../../models/model');
+const { BulkStyle, DevelopmentStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { round3 } = require('../DevelopmentControllers/requirements');
 
@@ -234,16 +234,16 @@ async function searchRdStyles(req, res, next) {
  * count     = how many Sales records already use this style no
  * duplicate = this exact style no + model code + season is already registered
  */
-async function checkSalesStyle(req, res, next) {
+async function checkBulkStyle(req, res, next) {
   try {
     const styleNo = norm(req.query.styleNo);
     const modelCode = norm(req.query.modelCode);
     const season = norm(req.query.season);
     const excludeId = String(req.query.excludeId || '').trim();
-    const notSelf = excludeId && SalesStyle.base.isValidObjectId(excludeId) ? { _id: { $ne: excludeId } } : {};
+    const notSelf = excludeId && BulkStyle.base.isValidObjectId(excludeId) ? { _id: { $ne: excludeId } } : {};
 
-    const count = styleNo ? await SalesStyle.countDocuments({ styleNo, ...notSelf }) : 0;
-    const duplicate = styleNo && modelCode && season ? Boolean(await SalesStyle.exists({ styleNo, modelCode, season, ...notSelf })) : false;
+    const count = styleNo ? await BulkStyle.countDocuments({ styleNo, ...notSelf }) : 0;
+    const duplicate = styleNo && modelCode && season ? Boolean(await BulkStyle.exists({ styleNo, modelCode, season, ...notSelf })) : false;
     res.json({ count, duplicate });
   } catch (error) {
     next(error);
@@ -266,9 +266,9 @@ async function copyRdImage(rdStyleId) {
 }
 
 /** GET /api/sales/styles */
-async function listSalesStyles(req, res, next) {
+async function listBulkStyles(req, res, next) {
   try {
-    const styles = await SalesStyle.find().sort({ createdAt: -1 }).lean();
+    const styles = await BulkStyle.find().sort({ createdAt: -1 }).lean();
     res.json({ styles: styles.map(toClient) });
   } catch (error) {
     next(error);
@@ -297,7 +297,7 @@ async function createStyle(req, res, next) {
     // No upload: take the image of the R&D style the form was filled from.
     if (!uploaded) newImage = await copyRdImage(rdStyleId || String(rdStyle._id));
 
-    const style = await SalesStyle.create({
+    const style = await BulkStyle.create({
       ...fields,
       registeredBy: { userId: req.currentUser._id, username: req.currentUser.username }, // never trusted from the browser
       image: newImage,
@@ -315,9 +315,9 @@ async function updateStyle(req, res, next) {
   const newImage = req.file ? `/uploads/${req.file.filename}` : null;
   try {
     const { id } = req.params;
-    if (!SalesStyle.base.isValidObjectId(id)) throw new HttpError(404, 'Style not found.');
+    if (!BulkStyle.base.isValidObjectId(id)) throw new HttpError(404, 'Style not found.');
 
-    const style = await SalesStyle.findById(id);
+    const style = await BulkStyle.findById(id);
     if (!style) throw new HttpError(404, 'Style not found.');
 
     const { fields, removeImage } = readFields(req);
@@ -351,9 +351,9 @@ async function updateStyle(req, res, next) {
 async function deleteStyle(req, res, next) {
   try {
     const { id } = req.params;
-    if (!SalesStyle.base.isValidObjectId(id)) throw new HttpError(404, 'Style not found.');
+    if (!BulkStyle.base.isValidObjectId(id)) throw new HttpError(404, 'Style not found.');
 
-    const style = await SalesStyle.findById(id);
+    const style = await BulkStyle.findById(id);
     if (!style) throw new HttpError(404, 'Style not found.');
 
     if (style.boms.length) {
@@ -372,10 +372,10 @@ async function deleteStyle(req, res, next) {
 
 module.exports = {
   uploadStyleImage,
-  listSalesStyles,
+  listBulkStyles,
   lookupRdStyle,
   searchRdStyles,
-  checkSalesStyle,
+  checkBulkStyle,
   createStyle,
   updateStyle,
   deleteStyle,

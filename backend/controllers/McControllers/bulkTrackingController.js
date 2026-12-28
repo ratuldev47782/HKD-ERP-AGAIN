@@ -7,14 +7,14 @@
  *   5. Store & result.
  *
  * Data comes ONLY from bulk data (never from Development):
- *   - BOM rows + PO lines (price, qty, stock qty) -> SalesStyle.boms + Bulk POs
+ *   - BOM rows + PO lines (price, qty, stock qty) -> BulkStyle.boms + Bulk POs
  *   - received entries -> valid (not voided) receipts of Bulk POs
  *     (Bulk Material Receiving Store), grouped per PO + supplier invoice.
  *
  * Any signed-in user can update the logistics notes of a row (saveTrackingRow).
  */
 
-const { SalesStyle, DevelopmentPurchaseOrder } = require('../../models/model');
+const { BulkStyle, BulkPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, norm, round3 } = require('../DevelopmentControllers/requirements');
 const { loadBoms } = require('./bulkPoController');
@@ -36,7 +36,7 @@ const latestReceipt = (po, rowId) =>
 /** Season / style / model choices for the filters. */
 async function listTrackingOptions(req, res, next) {
   try {
-    const records = await SalesStyle.find({ 'boms.0': { $exists: true } })
+    const records = await BulkStyle.find({ 'boms.0': { $exists: true } })
       .select('season styleNo modelCode -_id')
       .lean();
     res.json({ records });
@@ -68,7 +68,7 @@ async function getTracking(req, res, next) {
 
     const allRowIds = groups.flatMap((g) => g.bomRows.map((r) => r.rowId)).filter(Boolean);
     const pos = allRowIds.length
-      ? await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active', 'lines.rowId': { $in: allRowIds } })
+      ? await BulkPurchaseOrder.find({ status: 'Active', 'lines.rowId': { $in: allRowIds } })
           .sort({ createdAt: 1 })
           .lean()
       : [];
@@ -218,9 +218,9 @@ async function lookupInvoice(req, res, next) {
   try {
     const poId = String(req.query.poId || '');
     const invoiceNo = String(req.query.invoiceNo || '').trim();
-    if (!invoiceNo || !DevelopmentPurchaseOrder.base.isValidObjectId(poId)) return res.json({ found: false });
-    const po = await DevelopmentPurchaseOrder.findById(poId).lean();
-    if (!po || po.orderType !== 'Bulk') return res.json({ found: false });
+    if (!invoiceNo || !BulkPurchaseOrder.base.isValidObjectId(poId)) return res.json({ found: false });
+    const po = await BulkPurchaseOrder.findById(poId).lean();
+    if (!po) return res.json({ found: false });
     const invKey = invoiceNo.toUpperCase();
     const receipts = (po.receipts || [])
       .filter(
@@ -304,12 +304,11 @@ async function saveTrackingRow(req, res, next) {
     let target;
     let field = 'track';
     if (kind === 'bom') {
-      doc = await SalesStyle.findOne({ 'boms.rows.rowId': rowId });
+      doc = await BulkStyle.findOne({ 'boms.rows.rowId': rowId });
       target = doc?.boms.flatMap((b) => b.rows).find((r) => r.rowId === rowId);
     } else if (kind === 'po' || kind === 'stock') {
-      if (!DevelopmentPurchaseOrder.base.isValidObjectId(poId)) throw new HttpError(404, 'Purchase order not found.');
-      doc = await DevelopmentPurchaseOrder.findById(poId);
-      if (doc && doc.orderType !== 'Bulk') throw new HttpError(404, 'Purchase order not found.');
+      if (!BulkPurchaseOrder.base.isValidObjectId(poId)) throw new HttpError(404, 'Purchase order not found.');
+      doc = await BulkPurchaseOrder.findById(poId);
       if (doc && doc.status !== 'Active') throw new HttpError(409, 'A cancelled PO cannot be updated.');
       target = doc?.lines.find((l) => l.rowId === rowId);
       if (kind === 'stock') field = 'stockTrack';

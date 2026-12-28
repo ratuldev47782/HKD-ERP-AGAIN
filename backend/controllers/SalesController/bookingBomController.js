@@ -31,7 +31,7 @@
 
 const crypto = require('crypto');
 
-const { SalesStyle, DevelopmentBom, DevelopmentPurchaseOrder } = require('../../models/model');
+const { BulkStyle, DevelopmentBom, BulkPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { norm, round3 } = require('../DevelopmentControllers/requirements');
 const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
@@ -144,8 +144,8 @@ function nextBomNo(style) {
 
 /** Loads the style that owns the BOM. */
 async function findBom(bomId) {
-  if (!SalesStyle.base.isValidObjectId(bomId)) throw new HttpError(404, 'BOM not found.');
-  const style = await SalesStyle.findOne({ 'boms._id': bomId });
+  if (!BulkStyle.base.isValidObjectId(bomId)) throw new HttpError(404, 'BOM not found.');
+  const style = await BulkStyle.findOne({ 'boms._id': bomId });
   if (!style) throw new HttpError(404, 'BOM not found.');
   return { style, bom: style.boms.id(bomId) };
 }
@@ -153,7 +153,7 @@ async function findBom(bomId) {
 /** GET /api/sales/booking  — every style, with all its information and BOMs. */
 async function listBookingStyles(req, res, next) {
   try {
-    const styles = await SalesStyle.find().sort({ createdAt: -1 }).lean();
+    const styles = await BulkStyle.find().sort({ createdAt: -1 }).lean();
     res.json({ styles: await Promise.all(styles.map(toStyle)) });
   } catch (error) {
     next(error);
@@ -199,9 +199,9 @@ async function listDevMaterials(req, res, next) {
 async function createBom(req, res, next) {
   try {
     const { styleId } = req.body || {};
-    if (!SalesStyle.base.isValidObjectId(styleId)) throw new HttpError(404, 'Style not found.');
+    if (!BulkStyle.base.isValidObjectId(styleId)) throw new HttpError(404, 'Style not found.');
 
-    const style = await SalesStyle.findById(styleId);
+    const style = await BulkStyle.findById(styleId);
     if (!style) throw new HttpError(404, 'Style not found.');
 
         // The first BOM defaults to the Total order qty / CPT booked qty of the style.
@@ -283,7 +283,7 @@ function readRows(body, oldRows, allowConsumption = false) {
 
 /** PUT /api/sales/boms/:bomId  { rows } */
 async function rowsOnPo(rowIds) {
-  const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active', 'lines.rowId': { $in: rowIds } })
+  const pos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.rowId': { $in: rowIds } })
     .select('poNo lines.rowId')
     .lean();
   const out = new Map();
@@ -309,7 +309,7 @@ async function checkBomChange(before, after) {
   });
   if (!changed.length) return;
   const exact = (v) => new RegExp(`^${String(v).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  const styles = await SalesStyle.find({ 'boms.rows.articleCode': { $in: changed.map((r) => exact(r.articleCode)) } })
+  const styles = await BulkStyle.find({ 'boms.rows.articleCode': { $in: changed.map((r) => exact(r.articleCode)) } })
     .select('boms.rows.rowId boms.rows.articleCode boms.rows.unit')
     .lean();
   const mine = new Set(before.map((r) => r.rowId));

@@ -1,7 +1,7 @@
 /**
  * backend/controllers/McControllers/bulkReceivingController.js
  *
- * MC Bulk Material Receiving Store. Receipts live in DevelopmentPurchaseOrder.receipts
+ * MC Bulk Material Receiving Store. Receipts live in BulkPurchaseOrder.receipts
  * (embedded) for Bulk POs (orderType: 'Bulk').
  *
  * - Every received line is its own receipt row (one row = one material of an entry).
@@ -14,7 +14,7 @@
  */
 
 const crypto = require('crypto');
-const { DevelopmentPurchaseOrder, BulkMaterialStock } = require('../../models/model');
+const { BulkPurchaseOrder, BulkMaterialStock } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('../DevelopmentControllers/requirements');
 const bulkStock = require('./bulkStockController');
@@ -72,9 +72,9 @@ const receivedMap = (po) => {
 };
 
 async function findBulkPo(id) {
-  if (!DevelopmentPurchaseOrder.base.isValidObjectId(id)) throw new HttpError(404, 'Purchase order not found.');
-  const po = await DevelopmentPurchaseOrder.findById(id);
-  if (!po || po.orderType !== 'Bulk') throw new HttpError(404, 'Purchase order not found.');
+  if (!BulkPurchaseOrder.base.isValidObjectId(id)) throw new HttpError(404, 'Purchase order not found.');
+  const po = await BulkPurchaseOrder.findById(id);
+  if (!po) throw new HttpError(404, 'Purchase order not found.');
   return po;
 }
 
@@ -82,7 +82,7 @@ async function findBulkPo(id) {
 async function listReceivablePos(req, res, next) {
   try {
     await bulkStock.syncStockFromReceipts();
-    const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', status: 'Active' })
+    const pos = await BulkPurchaseOrder.find({ status: 'Active' })
       .select('poNo customer supplier orderDate lines.rowId lines.bomNo lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts')
       .sort({ createdAt: -1 })
       
@@ -131,7 +131,7 @@ async function listReceipts(req, res, next) {
   try {
     await bulkStock.syncStockFromReceipts();
     const includeVoided = String(req.query.includeVoided || '') === '1';
-    const pos = await DevelopmentPurchaseOrder.find({ orderType: 'Bulk', 'receipts.0': { $exists: true } }).lean();
+    const pos = await BulkPurchaseOrder.find({ 'receipts.0': { $exists: true } }).lean();
 
     const out = [];
     for (const po of pos) {

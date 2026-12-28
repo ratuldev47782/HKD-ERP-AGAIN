@@ -13,11 +13,11 @@
  * Remaining Qty = Required Qty - Ordered Qty
  * None of these is stored; they are calculated when the data is read.
  *
- * The collection (SalesStyle) and the API paths stay unchanged.
+ * The collection (BulkStyle) and the API paths stay unchanged.
  * No role check: every signed-in user can work with these records.
  */
 
-const { SalesStyle } = require('../../models/model');
+const { BulkStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { round3 } = require('../DevelopmentControllers/requirements');
 const { orderedByRowBulk, adjustedByRowBulk } = require('../McControllers/bulkPoController');
@@ -83,8 +83,8 @@ const toBom = (style, b, ordered = new Map()) => {
 
 /** Loads the style that owns the BOM. */
 async function findBom(bomId) {
-  if (!SalesStyle.base.isValidObjectId(bomId)) throw new HttpError(404, 'BOM not found.');
-  const style = await SalesStyle.findOne({ 'boms._id': bomId });
+  if (!BulkStyle.base.isValidObjectId(bomId)) throw new HttpError(404, 'BOM not found.');
+  const style = await BulkStyle.findOne({ 'boms._id': bomId });
   if (!style) throw new HttpError(404, 'BOM not found.');
   return { style, bom: style.boms.id(bomId) };
 }
@@ -92,7 +92,7 @@ async function findBom(bomId) {
 /** GET /api/cad/boms  — every BOM that is with CAD. */
 async function listCadBoms(req, res, next) {
   try {
-    const styles = await SalesStyle.find({ 'boms.status': 'CAD' }).sort({ createdAt: -1 }).lean();
+    const styles = await BulkStyle.find({ 'boms.status': 'CAD' }).sort({ createdAt: -1 }).lean();
     const ordered = await orderedByRow(styles.flatMap((s) => s.boms.flatMap((b) => (b.rows || []).map((r) => r.rowId))));
     const boms = [];
     for (const style of styles) {

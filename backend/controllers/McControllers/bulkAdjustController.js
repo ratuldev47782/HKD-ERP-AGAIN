@@ -4,7 +4,7 @@
  * document of the season that receives it (allocations[]).
  */
 const crypto = require('crypto');
-const { BulkMaterialStock, SalesStyle } = require('../../models/model');
+const { BulkMaterialStock, BulkStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, norm, round3 } = require('../DevelopmentControllers/requirements');
 const stock = require('./bulkStockController');
@@ -45,7 +45,7 @@ async function allocate(items, { by, buyer }) {
   try {
     for (const item of items) {
       const key = keyOf(item.key);
-      if (await SalesStyle.exists({ styleNo: key.styleNo, modelCode: key.modelCode, season: key.season, seasonCompletedAt: { $ne: null } })) {
+      if (await BulkStyle.exists({ styleNo: key.styleNo, modelCode: key.modelCode, season: key.season, seasonCompletedAt: { $ne: null } })) {
         throw new HttpError(409, `${key.styleNo} / ${key.season} is ended. Reopen it before you adjust stock into it.`);
       }
       const ctx = { by, buyer, rowId: item.rowId, ...key, note: 'Stock adjustment' };

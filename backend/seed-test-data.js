@@ -29,7 +29,7 @@ const mongoose = require('mongoose');
 const {
   User,
   DevelopmentStyle,
-  SalesStyle,
+  BulkStyle,
   DevelopmentPurchaseOrder,
 } = require('./models/model');
 
@@ -198,7 +198,7 @@ async function createDevelopmentStyle(style, registeredBy, index, now) {
 // CREATE SALES STYLE + BOMs
 // ========================================
 
-async function createSalesStyle(style, registeredBy, index, now) {
+async function createBulkStyle(style, registeredBy, index, now) {
   const bomQuantities = [
     500 + index * 50,
     1000 + index * 100,
@@ -216,7 +216,7 @@ async function createSalesStyle(style, registeredBy, index, now) {
     cadBy: registeredBy,
   }));
 
-  await SalesStyle.create({
+  await BulkStyle.create({
     ...style,
     season: `${style.seasonType} ${style.year}`,
     description: `Test sales style ${index + 1}`,
@@ -251,7 +251,7 @@ async function removeTestData() {
     );
   }
 
-  const sales = await SalesStyle.deleteMany({
+  const sales = await BulkStyle.deleteMany({
     styleNo: { $in: styleNos },
   });
 
@@ -273,7 +273,7 @@ async function createTestData() {
 
   console.log('Checking duplicate styles...');
 
-  const existingSales = await SalesStyle.exists({
+  const existingSales = await BulkStyle.exists({
     styleNo: { $in: styleNos },
   });
 
@@ -300,7 +300,7 @@ async function createTestData() {
     const style = STYLES[i];
 
     await createDevelopmentStyle(style, registeredBy, i, now);
-    await createSalesStyle(style, registeredBy, i, now);
+    await createBulkStyle(style, registeredBy, i, now);
 
     console.log(
       `[${i + 1}/${STYLES.length}] ${style.styleNo} | ${style.modelCode} | ${style.seasonType} ${style.year}`

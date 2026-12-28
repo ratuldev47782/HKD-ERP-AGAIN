@@ -105,10 +105,10 @@ router.get('/tracking', authMiddleware, trackingController.getTracking);
 router.put('/tracking/row', authMiddleware, trackingController.saveTrackingRow);
 
 // ---- Sales: Style List ----
-router.get('/sales/styles', authMiddleware, salesStyleController.listSalesStyles);
+router.get('/sales/styles', authMiddleware, salesStyleController.listBulkStyles);
 router.get('/sales/styles/rd-lookup', authMiddleware, salesStyleController.lookupRdStyle);
 router.get('/sales/styles/rd-styles', authMiddleware, salesStyleController.searchRdStyles);
-router.get('/sales/styles/check', authMiddleware, salesStyleController.checkSalesStyle);
+router.get('/sales/styles/check', authMiddleware, salesStyleController.checkBulkStyle);
 router.post('/sales/styles', authMiddleware, salesStyleController.uploadStyleImage, salesStyleController.createStyle);
 router.patch('/sales/styles/:id', authMiddleware, salesStyleController.uploadStyleImage, salesStyleController.updateStyle);
 router.delete('/sales/styles/:id', authMiddleware, salesStyleController.deleteStyle);
@@ -162,6 +162,7 @@ router.delete('/bulk/receiving/:poId/:receiptId', authMiddleware, bulkReceiving.
 router.get('/bulk/stock/records', authMiddleware, bulkStock.listStockRecords);
 router.get('/bulk/stock/materials', authMiddleware, bulkStock.listStockMaterials);
 router.get('/bulk/stock/by-article', authMiddleware, bulkStock.listStockByArticle);
+router.get('/bulk/stock/summary', authMiddleware, bulkStock.listStockSummary);
 router.post('/bulk/stock/complete-season', authMiddleware, oneAtATime, bulkStock.completeSeason);
 router.post('/bulk/stock/issue', authMiddleware, oneAtATime, bulkStock.issueStock);
 router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
