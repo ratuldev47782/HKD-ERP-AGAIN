@@ -7,10 +7,10 @@ import AppShell, { API_URL } from '../../components/AppShell';
 
 const API = `${API_URL}/api`;
 const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700/40';
-const input = `rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm ${focus}`;
+const input = `rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs ${focus}`;
 const btn = `${input} font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60`;
-const th = 'px-3 py-2.5 font-medium whitespace-nowrap';
-const td = 'px-3 py-2.5';
+const th = 'px-2 py-1.5 font-medium whitespace-nowrap';
+const td = 'px-2 py-1.5';
 const num = 'text-right tabular-nums';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
@@ -142,11 +142,11 @@ function StockPage({ user }) {
 
   return (
     <div className="text-zinc-900">
-      <h2 className="text-2xl font-semibold">MC Stock (Bulk)</h2>
-      <p className="mt-1 text-sm text-zinc-500">Received = Used + Reserved for PO + Free to use</p>
+      <h2 className="text-lg font-semibold">MC Stock (Bulk)</h2>
+      <p className="mt-1 text-xs text-zinc-500">Received = Used + Reserved for PO + Free to use</p>
 
-      <div className="my-4 flex flex-wrap gap-2">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search style, model or article code" aria-label="Search" className={`${input} w-full sm:w-72`} />
+      <div className="my-3 flex flex-wrap gap-2">
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search style, model or article code" aria-label="Search" className={`${input} w-full sm:w-64`} />
         <select value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season" className={input}>
           <option value="">All seasons</option>
           {seasons.map((s) => <option key={s}>{s}</option>)}
@@ -155,11 +155,11 @@ function StockPage({ user }) {
       </div>
 
       {message ? (
-        <p role="status" className={`mb-3 text-sm ${message.error ? 'text-red-700' : 'text-teal-800'}`}>{message.text}</p>
+        <p role="status" className={`mb-2 text-xs ${message.error ? 'text-red-700' : 'text-teal-800'}`}>{message.text}</p>
       ) : null}
 
       <div className="overflow-x-auto rounded-md border border-zinc-300 bg-white">
-        <table className="w-full min-w-[1500px] text-left text-sm">
+        <table className="w-full min-w-[1300px] text-left text-xs">
           <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
             <tr>
               <th className={th}>Category</th>
@@ -180,7 +180,7 @@ function StockPage({ user }) {
           <tbody>
             {loading || !groups.length ? (
               <tr>
-                <td colSpan={COLS} className="px-3 py-10 text-center text-zinc-500">
+                <td colSpan={COLS} className="px-2 py-8 text-center text-zinc-500">
                   {loading ? 'Loading…' : 'No material found.'}
                 </td>
               </tr>
@@ -188,13 +188,13 @@ function StockPage({ user }) {
               groups.map((g) => (
                 <Fragment key={g.key}>
                   <tr className="border-t border-zinc-300 bg-zinc-100">
-                    <td colSpan={COLS} className="px-3 py-2">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <td colSpan={COLS} className="px-2 py-1.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
                         <span><span className="text-zinc-500">Buyer: </span><b>{g.buyer || '-'}</b></span>
                         <span><span className="text-zinc-500">Style: </span><b>{g.styleNo}</b></span>
                         <span><span className="text-zinc-500">Model: </span><b>{g.modelCode}</b></span>
-                        <span><span className="text-zinc-500">Season: </span><b>{g.season}</b>{g.completed ? <span className="ml-1 text-xs text-teal-800">(ended)</span> : null}</span>
-                        <span className="text-xs text-zinc-500">{g.lines.length} material{g.lines.length === 1 ? '' : 's'}</span>
+                        <span><span className="text-zinc-500">Season: </span><b>{g.season}</b>{g.completed ? <span className="ml-1 text-[10px] text-teal-800">(ended)</span> : null}</span>
+                        <span className="text-[10px] text-zinc-500">{g.lines.length} material{g.lines.length === 1 ? '' : 's'}</span>
                       </div>
                     </td>
                   </tr>
@@ -214,7 +214,7 @@ function StockPage({ user }) {
                         <td className={`${td} ${num}`}>
                           {fmt(l.kept)}
                           {l.reservedBy.length ? (
-                            <div className="mt-1 text-left text-xs font-normal text-zinc-500">
+                            <div className="mt-0.5 text-left text-[10px] font-normal text-zinc-500">
                               {l.reservedBy.map((po) => (
                                 <div key={`${po.poNo}-${po.bucket}`}>
                                   {po.poNo}{po.bucket === 'Released' ? ' (free pool)' : po.bucket === 'Received' ? ' (received)' : ''}: {fmt(po.qty)} {unitLabel(l.unit)}{po.usedQty > 0 ? `, used ${fmt(po.usedQty)}` : ''}
@@ -233,20 +233,20 @@ function StockPage({ user }) {
                       {open === l.key ? (
                         <tr className="border-t border-zinc-200 bg-zinc-50">
                           <td colSpan={COLS} className={td}>
-                            <div className="flex flex-wrap items-center gap-4">
+                            <div className="flex flex-wrap items-center gap-3">
                               {l.received > 0 ? (
-                                <form key={l.ownUsed} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-2">
+                                <form key={l.ownUsed} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-1.5">
                                   <label htmlFor={`used-${l.key}`}>Used from unbooked stock (total)</label>
-                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" defaultValue={l.ownUsed} className={`${input} w-28 text-right`} />
+                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" defaultValue={l.ownUsed} className={`${input} w-24 text-right`} />
                                   <button type="submit" disabled={busy} className={btn}>Save</button>
                                 </form>
                               ) : (
                                 <span className="text-zinc-500">Nothing received yet.</span>
                               )}
                               {l.reservedBy.filter((po) => po.bucket !== 'Received').map((po) => (
-                                <form key={`${po.poNo}-${po.bucket}-${po.usedQty}`} onSubmit={(e) => saveBooked(e, l, po)} className="flex items-center gap-2">
+                                <form key={`${po.poNo}-${po.bucket}-${po.usedQty}`} onSubmit={(e) => saveBooked(e, l, po)} className="flex items-center gap-1.5">
                                   <label>Used from {po.poNo} booking (total)</label>
-                                  <input name="qty" type="number" min={0} step="any" required defaultValue={po.usedQty || 0} aria-label={`Used from ${po.poNo}`} className={`${input} w-28 text-right`} />
+                                  <input name="qty" type="number" min={0} step="any" required defaultValue={po.usedQty || 0} aria-label={`Used from ${po.poNo}`} className={`${input} w-24 text-right`} />
                                   <button type="submit" disabled={busy} className={btn}>Save</button>
                                 </form>
                               ))}
