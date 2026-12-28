@@ -114,14 +114,21 @@ function StockPage({ user }) {
 
   const lines = useMemo(() => toLines(rows), [rows]);
   const seasons = useMemo(() => [...new Set(lines.map((l) => l.season).filter(Boolean))].sort(), [lines]);
-  const shown = useMemo(() => {
+  // One group per style + model + season. All its BOMs and materials stay together.
+  const groups = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return lines.filter(
-      (l) =>
-        (!season || l.season === season) &&
-        (!q || [l.styleNo, l.modelCode, l.articleCode, ...l.items].join(' ').toLowerCase().includes(q))
-    );
+    const map = new Map();
+    for (const l of lines) {
+      const text = [l.buyer, l.styleNo, l.modelCode, l.season, l.articleCode, l.category, l.color, l.details, l.supplier, ...l.items].join(' ').toLowerCase();
+      if ((season && l.season !== season) || (q && !text.includes(q))) continue;
+      const gk = [l.styleNo, l.modelCode, l.season].map((v) => String(v).trim().toUpperCase()).join('|');
+      const g = map.get(gk) || { key: gk, buyer: l.buyer, styleNo: l.styleNo, modelCode: l.modelCode, season: l.season, completed: l.completed, lines: [] };
+      g.lines.push(l);
+      map.set(gk, g);
+    }
+    return [...map.values()];
   }, [lines, search, season]);
+  const COLS = 13;
 
   return (
     <div className="text-zinc-900">
@@ -142,71 +149,88 @@ function StockPage({ user }) {
       ) : null}
 
       <div className="overflow-x-auto rounded-md border border-zinc-300 bg-white">
-        <table className="w-full min-w-[820px] text-left text-sm">
+        <table className="w-full min-w-[1500px] text-left text-sm">
           <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
             <tr>
-              <th className={th}>Style</th>
-              <th className={th}>Model</th>
-              <th className={th}>Season</th>
+              <th className={th}>Category</th>
+              <th className={th}>Item</th>
               <th className={th}>Article code</th>
+              <th className={th}>Color</th>
+              <th className={th}>Details</th>
+              <th className={th}>Supplier</th>
+              <th className={`${th} text-right`}>Consumption</th>
+              <th className={`${th} text-right`}>Wastage %</th>
               <th className={`${th} text-right`}>Received</th>
               <th className={`${th} text-right`}>Used</th>
               <th className={`${th} text-right`}>Reserved for PO</th>
-              <th className={`${th} bg-teal-50 text-right text-teal-900`}>Free to use</th>
+              <th className={`${th} bg-teal-50 text-right text-teal-900`}>Avail</th>
               <th className={th}><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-200">
-            {loading || !shown.length ? (
+          <tbody>
+            {loading || !groups.length ? (
               <tr>
-                <td colSpan={9} className="px-3 py-10 text-center text-zinc-500">
+                <td colSpan={COLS} className="px-3 py-10 text-center text-zinc-500">
                   {loading ? 'Loading…' : 'No material found.'}
                 </td>
               </tr>
             ) : (
-              shown.map((l) => (
-                <Fragment key={l.key}>
-                  <tr>
-                    <td className={`${td} font-semibold`}>{l.styleNo}</td>
-                    <td className={td}>{l.modelCode}</td>
-                    <td className={td}>
-                      {l.season}
-                      {l.completed ? <span className="ml-1 text-xs text-teal-800">(ended)</span> : null}
-                    </td>
-                    <td className={td}>
-                      {l.articleCode}
-                      <div className="text-xs text-zinc-500">{l.items.join(', ')}</div>
-                    </td>
-                    <td className={`${td} ${num}`}>{fmt(l.received)} {unitLabel(l.unit)}</td>
-                    <td className={`${td} ${num}`}>{fmt(l.used)}</td>
-                    <td className={`${td} ${num}`}>{fmt(l.kept)}</td>
-                    <td className={`${td} ${num} bg-teal-50 text-base font-semibold ${l.free > 0 ? 'text-teal-800' : 'text-zinc-500'}`}>{fmt(l.free)}</td>
-                    <td className={`${td} text-right`}>
-                      <button type="button" onClick={() => setOpen(open === l.key ? null : l.key)} aria-expanded={open === l.key} className={btn}>
-                        {open === l.key ? 'Close' : 'Update'}
-                      </button>
+              groups.map((g) => (
+                <Fragment key={g.key}>
+                  <tr className="border-t border-zinc-300 bg-zinc-100">
+                    <td colSpan={COLS} className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span><span className="text-zinc-500">Buyer: </span><b>{g.buyer || '-'}</b></span>
+                        <span><span className="text-zinc-500">Style: </span><b>{g.styleNo}</b></span>
+                        <span><span className="text-zinc-500">Model: </span><b>{g.modelCode}</b></span>
+                        <span><span className="text-zinc-500">Season: </span><b>{g.season}</b>{g.completed ? <span className="ml-1 text-xs text-teal-800">(ended)</span> : null}</span>
+                        <span className="text-xs text-zinc-500">{g.lines.length} material{g.lines.length === 1 ? '' : 's'}</span>
+                      </div>
                     </td>
                   </tr>
-                  {open === l.key ? (
-                    <tr className="bg-zinc-50">
-                      <td colSpan={9} className={td}>
-                        <div className="flex flex-wrap items-center gap-4">
-                          {l.received > 0 ? (
-                            <form key={l.used} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-2">
-                              <label htmlFor={`used-${l.key}`}>Total used so far</label>
-                              <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" defaultValue={l.used} className={`${input} w-28 text-right`} />
-                              <button type="submit" disabled={busy} className={btn}>Save</button>
-                            </form>
-                          ) : (
-                            <span className="text-zinc-500">Nothing received yet.</span>
-                          )}
-                          <button type="button" onClick={() => toggleSeason(l)} disabled={busy} className={btn}>
-                            {l.completed ? 'Reopen season' : 'End season'}
+                  {g.lines.map((l) => (
+                    <Fragment key={l.key}>
+                      <tr className="border-t border-zinc-200">
+                        <td className={`${td} whitespace-nowrap`}>{l.category || '-'}</td>
+                        <td className={td}>{l.items.join(', ') || '-'}</td>
+                        <td className={`${td} font-medium`}>{l.articleCode || '-'}</td>
+                        <td className={td}>{l.color || '-'}</td>
+                        <td className={td}>{l.details || '-'}</td>
+                        <td className={td}>{l.supplier || '-'}</td>
+                        <td className={`${td} ${num}`}>{fmt(l.consumption)}</td>
+                        <td className={`${td} ${num}`}>{fmt(l.wastage)}</td>
+                        <td className={`${td} ${num}`}>{fmt(l.received)} {unitLabel(l.unit)}</td>
+                        <td className={`${td} ${num}`}>{fmt(l.used)}</td>
+                        <td className={`${td} ${num}`}>{fmt(l.kept)}</td>
+                        <td className={`${td} ${num} bg-teal-50 font-semibold ${l.free > 0 ? 'text-teal-800' : 'text-zinc-500'}`}>{fmt(l.free)} {unitLabel(l.unit)}</td>
+                        <td className={`${td} text-right`}>
+                          <button type="button" onClick={() => setOpen(open === l.key ? null : l.key)} aria-expanded={open === l.key} className={btn}>
+                            {open === l.key ? 'Close' : 'Update'}
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : null}
+                        </td>
+                      </tr>
+                      {open === l.key ? (
+                        <tr className="border-t border-zinc-200 bg-zinc-50">
+                          <td colSpan={COLS} className={td}>
+                            <div className="flex flex-wrap items-center gap-4">
+                              {l.received > 0 ? (
+                                <form key={l.used} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-2">
+                                  <label htmlFor={`used-${l.key}`}>Total used so far</label>
+                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" defaultValue={l.used} className={`${input} w-28 text-right`} />
+                                  <button type="submit" disabled={busy} className={btn}>Save</button>
+                                </form>
+                              ) : (
+                                <span className="text-zinc-500">Nothing received yet.</span>
+                              )}
+                              <button type="button" onClick={() => toggleSeason(l)} disabled={busy} className={btn}>
+                                {l.completed ? 'Reopen season' : 'End season'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  ))}
                 </Fragment>
               ))
             )}
