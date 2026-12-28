@@ -14,7 +14,7 @@
  */
 
 const crypto = require('crypto');
-const { BulkPurchaseOrder, BulkMaterialStock } = require('../../models/model');
+const { BulkPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('../DevelopmentControllers/requirements');
 const bulkStock = require('./bulkStockController');
@@ -337,14 +337,8 @@ async function updateReceipt(req, res, next) {
       if (!(poLine.qty > 0)) throw new HttpError(400, 'This material is fully covered by stock.');
       const less = round3((Number(r.qty) || 0) - newQty);
       if (less > EPS) {
-        const key = (v) => String(v || '').trim().toUpperCase();
         await bulkStock.syncStockFromReceipts();
-        const d = await BulkMaterialStock.findOne({
-          styleNo: key(r.styleNo), modelCode: key(r.modelCode), season: key(r.season), articleCode: key(r.articleCode),
-        }).select('-ledger').lean();
-        if (d && bulkStock.leftOf(d) - less < -EPS) {
-          throw new HttpError(409, `Cannot reduce by ${less}: only ${Math.max(bulkStock.leftOf(d), 0)} of this stock is not yet booked or used.`);
-        }
+        await bulkStock.assertCanReduce(r, poLine.qty, receivedMap(po).get(r.rowId) || 0, less);
       }
       r.qty = newQty;
       if (newQty === 0) {

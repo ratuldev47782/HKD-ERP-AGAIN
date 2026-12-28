@@ -637,6 +637,16 @@ async function updatePoLine(req, res, next) {
         }
       }
 
+      // PO qty must not grow over surplus that is already booked or used.
+      if (newQ > Q + EPS && got > Q + EPS) {
+        if (extra) {
+          const ex = extra;
+          extra = null;
+          await stock.unreserve(ex.sources, ex.ctx, 'Rollback: surplus already booked or used');
+        }
+        throw new HttpError(409, 'The extra received qty is already booked or used. Increase only up to the free stock, then make a new PO for the rest.');
+      }
+
       if (newQ > EPS && !po.shippingTerm) {
         if (extra) {
           const ex = extra;

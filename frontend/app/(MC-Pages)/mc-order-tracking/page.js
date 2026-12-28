@@ -423,7 +423,7 @@ function Tracking({ user }) {
     const pkg = String(h.pkg || '').trim();
     const shipType = h.shipType || '';
 
-    const rowsOfPo = allRows.filter((r) => r.pos.some((p) => p.poId === h.poId));
+    const rowsOfPo = allRows.filter((r) => r.pos.some((p) => p.poId === h.poId && p.qty > 0));
     const expNum = (r) => {
       const t = expectedOf(e, r.rowId);
       return t === '' ? 0 : Number(t);
@@ -823,7 +823,7 @@ function Tracking({ user }) {
                                 {entries.map((e) => {
                                   const h = head(e);
                                   const poQty = r.pos.find((p) => p.poId === h.poId)?.qty;
-                                  if (!h.poId || poQty === undefined) {
+                                  if (!h.poId || !(poQty > 0)) {
                                     return (
                                       <Fragment key={e.entryId}>
                                         <td className={`${td} bg-zinc-50 text-center text-zinc-300`}>–</td>

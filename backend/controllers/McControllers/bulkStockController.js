@@ -129,56 +129,61 @@ async function syncStockFromReceipts() {
   return totals;
 }
 
-/** Active Bulk PO ordered qty and valid received qty per pool key. */
+/** Stock committed to active Bulk POs: min(PO qty, received), counted per PO line. */
 async function activePoTotals() {
   const pos = await BulkPurchaseOrder.find({ status: 'Active' })
-    .select('lines.styleNo lines.modelCode lines.season lines.articleCode lines.qty receipts.styleNo receipts.modelCode receipts.season receipts.articleCode receipts.qty receipts.voided')
+    .select('poNo lines.rowId lines.styleNo lines.modelCode lines.season lines.articleCode lines.qty receipts.rowId receipts.qty receipts.voided')
+    .sort({ createdAt: 1 })
     .lean();
-  const poQty = new Map();
-  const received = new Map();
+  const committed = new Map();
+  const byPo = new Map();
   for (const po of pos) {
+    const received = new Map();
+    for (const r of po.receipts || []) {
+      if (r.voided || !(Number(r.qty) > 0)) continue;
+      received.set(r.rowId, round3((received.get(r.rowId) || 0) + Number(r.qty)));
+    }
+    const local = new Map();
     for (const l of po.lines || []) {
       if (!norm(l.articleCode)) continue;
+      const qty = Math.min(Number(l.qty) || 0, received.get(l.rowId) || 0);
+      if (!(qty > 0)) continue;
       const k = poolKeyOf(l);
-      poQty.set(k, round3((poQty.get(k) || 0) + (Number(l.qty) || 0)));
+      local.set(k, round3((local.get(k) || 0) + qty));
     }
-    for (const r of po.receipts || []) {
-      if (r.voided || !(Number(r.qty) > 0) || !norm(r.articleCode)) continue;
-      const k = poolKeyOf(r);
-      received.set(k, round3((received.get(k) || 0) + Number(r.qty)));
+    for (const [k, qty] of local) {
+      committed.set(k, round3((committed.get(k) || 0) + qty));
+      if (!byPo.has(k)) byPo.set(k, []);
+      byPo.get(k).push({ poNo: po.poNo, qty });
     }
   }
   const ended = await BulkStyle.find({ seasonCompletedAt: { $ne: null } }).select('styleNo modelCode season').lean();
-  return { poQty, received, ended: new Set(ended.map((s) => styleKeyOf(s))) };
-}
-
-/** Valid received qty of every active PO, grouped by pool key and PO number. */
-async function activePoReceiptsByPo() {
-  const pos = await BulkPurchaseOrder.find({ status: 'Active' })
-    .select('poNo receipts.styleNo receipts.modelCode receipts.season receipts.articleCode receipts.qty receipts.voided')
-    .sort({ createdAt: 1 })
-    .lean();
-  const out = new Map();
-  for (const po of pos) {
-    const local = new Map();
-    for (const r of po.receipts || []) {
-      if (r.voided || !(Number(r.qty) > 0) || !norm(r.articleCode)) continue;
-      const pk = poolKeyOf(r);
-      local.set(pk, round3((local.get(pk) || 0) + Number(r.qty)));
-    }
-    for (const [pk, qty] of local) {
-      if (!out.has(pk)) out.set(pk, []);
-      out.get(pk).push({ poNo: po.poNo, receivedQty: qty });
-    }
-  }
-  return out;
+  return { committed, byPo, ended: new Set(ended.map((s) => styleKeyOf(s))) };
 }
 
 const committedReceivedOf = (totals, key, issued = 0) => {
   // An ended season keeps nothing for its POs: everything not booked or used is free.
   if (totals.ended.has(key.split('|').slice(0, 3).join('|'))) return 0;
-  return Math.max(Math.min(totals.poQty.get(key) || 0, totals.received.get(key) || 0) - (Number(issued) || 0), 0);
+  return Math.max(round3((totals.committed.get(key) || 0) - (Number(issued) || 0)), 0);
 };
+
+/** Stops a receipt from being reduced when that stock is already booked or used. */
+async function assertCanReduce(receipt, lineQty, rowReceived, less) {
+  const k = normalizeKey(receipt);
+  const d = await BulkMaterialStock.findOne(k).select('-ledger').lean();
+  if (!d) return;
+  const totals = await activePoTotals();
+  const pk = poolKeyOf(k);
+  const ended = totals.ended.has(styleKeyOf(k));
+  const committed = totals.committed.get(pk) || 0;
+  const drop = Math.min(lineQty, rowReceived) - Math.min(lineQty, rowReceived - less);
+  const freeWith = (left, c) => round3(left - (ended ? 0 : Math.max(c - (d.issuedQty || 0), 0)));
+  const now = freeWith(leftOf(d), committed);
+  const after = freeWith(leftOf(d) - less, committed - drop);
+  if (after < -EPS && after < now - EPS) {
+    throw new HttpError(409, 'Cannot reduce by ' + less + ': part of this stock is already booked or used.');
+  }
+}
 
 /** Set of "STYLE|MODEL|SEASON" whose season is ended. */
 async function completedSet(keys) {
@@ -735,7 +740,6 @@ async function listStockSummary(req, res, next) {
       : [];
     const completed = new Set(styles.filter((s) => s.seasonCompletedAt).map((s) => styleKeyOf(s)));
     const poTotals = await activePoTotals();
-    const poReceipts = await activePoReceiptsByPo();
     const reservedCache = new Map();
     const reservedByOf = (d) => {
       if (!d) return [];
@@ -753,9 +757,9 @@ async function listStockSummary(req, res, next) {
       // Receipts received against active POs are also kept for a PO even without a Reserve entry.
       const pk = poolKeyOf(d);
       let remaining = committedReceivedOf(poTotals, pk, d.issuedQty);
-      for (const po of poReceipts.get(pk) || []) {
+      for (const po of poTotals.byPo.get(pk) || []) {
         if (remaining <= EPS) break;
-        const take = round3(Math.min(po.receivedQty, remaining));
+        const take = round3(Math.min(po.qty, remaining));
         if (take > EPS) {
           map.set(`${po.poNo}|Received`, round3((map.get(`${po.poNo}|Received`) || 0) + take));
         }
@@ -955,6 +959,13 @@ async function reopenSeason(req, res, next) {
     if (await BulkMaterialStock.exists({ ...key, releasedUsedQty: { $gt: EPS } })) {
       throw new HttpError(409, 'Freed stock of this style is already booked. Cancel that booking first.');
     }
+    // Reopening gives received stock back to its POs. Refuse if it was used meanwhile.
+    const totals = await activePoTotals();
+    const docs = await BulkMaterialStock.find(key).select('-ledger').lean();
+    const short = docs.find(
+      (d) => leftOf(d) - Math.max((totals.committed.get(poolKeyOf(d)) || 0) - (d.issuedQty || 0), 0) < -EPS
+    );
+    if (short) throw new HttpError(409, 'Cannot reopen: freed stock of article ' + short.articleCode + ' is already used.');
     style.seasonCompletedAt = null;
     await style.save();
     res.json({ ok: true });
@@ -967,6 +978,7 @@ module.exports = {
   whoIs,
   poolKeyOf,
   leftOf,
+  assertCanReduce,
   syncStockFromReceipts,
   poolsFor,
   getPool,
