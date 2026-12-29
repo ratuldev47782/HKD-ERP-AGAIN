@@ -44,7 +44,17 @@ function toLines(rows) {
     const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
     map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
   }
-  return [...map.values()];
+  // One line per PO: own received and free pool of the same PO are added together.
+  return [...map.values()].map((l) => {
+    const poMap = new Map();
+    for (const po of l.reservedBy) {
+      const m = poMap.get(po.poNo) || { poNo: po.poNo, qty: 0, usedQty: 0 };
+      m.qty = Math.round((m.qty + Number(po.qty || 0)) * 1000) / 1000;
+      m.usedQty = Math.round((m.usedQty + Number(po.usedQty || 0)) * 1000) / 1000;
+      poMap.set(po.poNo, m);
+    }
+    return { ...l, poLines: [...poMap.values()].filter((p) => p.qty > 0 || p.usedQty > 0) };
+  });
 }
 
 function StockPage({ user }) {
@@ -137,7 +147,7 @@ function StockPage({ user }) {
   return (
     <div className="text-zinc-900">
       <h2 className="text-lg font-semibold">MC Stock (Bulk)</h2>
-      <p className="mt-1 text-xs text-zinc-500">Received = Used + Reserved for PO + Free to use</p>
+      <p className="mt-1 text-xs text-zinc-500">Received = Used + Reserved for PO + Avail. Reserved for PO = stock kept for a PO. You can still issue it.</p>
 
       <div className="my-3 flex flex-wrap gap-2">
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search style, model or article code" aria-label="Search" className={`${input} w-full sm:w-64`} />
@@ -213,12 +223,12 @@ function StockPage({ user }) {
                         </td>
                         <td className={`${td} ${num}`}>{fmt(l.used)}</td>
                         <td className={`${td} ${num}`}>
-                          {fmt(l.kept)}
-                          {l.reservedBy.length ? (
+                          {fmt(l.kept)} {unitLabel(l.unit)}
+                          {l.poLines.length ? (
                             <div className="mt-0.5 text-left text-[10px] font-normal text-zinc-500">
-                              {l.reservedBy.map((po) => (
-                                <div key={`${po.poNo}-${po.bucket}`}>
-                                  {po.poNo}{po.bucket === 'Released' ? ' (free pool)' : po.bucket === 'Received' ? ' (received)' : ''}: {fmt(po.qty)} {unitLabel(l.unit)}{po.usedQty > 0 ? `, used ${fmt(po.usedQty)}` : ''}
+                              {l.poLines.map((po) => (
+                                <div key={po.poNo}>
+                                  {po.poNo}: {fmt(po.qty)} {unitLabel(l.unit)}{po.usedQty > 0 ? ` (used ${fmt(po.usedQty)})` : ''}
                                 </div>
                               ))}
                             </div>
