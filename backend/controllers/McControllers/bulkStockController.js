@@ -792,7 +792,7 @@ async function listStockSummary(req, res, next) {
       }
       const out = [...map.entries()]
         .filter(([k, qty]) => qty > EPS || (used.get(k) || 0) > EPS)
-        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty), usedQty: used.get(k) || 0, stockId: String(d._id) }));
+        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty), usedQty: used.get(k) || 0, stockId: String(d._id), pool: false }));
       reservedCache.set(cacheKey, out);
       return out;
     };
@@ -824,7 +824,7 @@ async function listStockSummary(req, res, next) {
               same.qty = round3(same.qty + leftQty);
               same.usedQty = round3((same.usedQty || 0) + e.usedQty);
             } else {
-              reservedBy.push({ poNo: e.poNo, bucket: e.bucket, qty: leftQty, usedQty: e.usedQty, stockId: e.stockId });
+              reservedBy.push({ poNo: e.poNo, bucket: e.bucket, qty: leftQty, usedQty: e.usedQty, stockId: e.stockId, pool: true });
             }
           }
           rows.push({

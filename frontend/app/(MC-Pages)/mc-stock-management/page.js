@@ -44,16 +44,20 @@ function toLines(rows) {
     const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
     map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
   }
-  // One line per PO: own received and free pool of the same PO are added together.
+  // One line per PO. Own stock and free pool stay split inside the line.
   return [...map.values()].map((l) => {
     const poMap = new Map();
-    for (const po of l.reservedBy) {
-      const m = poMap.get(po.poNo) || { poNo: po.poNo, qty: 0, usedQty: 0 };
-      m.qty = Math.round((m.qty + Number(po.qty || 0)) * 1000) / 1000;
-      m.usedQty = Math.round((m.usedQty + Number(po.usedQty || 0)) * 1000) / 1000;
-      poMap.set(po.poNo, m);
+    for (const p of l.reservedBy) {
+      const qty = Number(p.qty || 0);
+      const usedQty = Number(p.usedQty || 0);
+      if (!(qty > 0) && !(usedQty > 0)) continue;
+      const m = poMap.get(p.poNo) || { poNo: p.poNo, qty: 0, usedQty: 0, parts: [] };
+      m.qty = Math.round((m.qty + qty) * 1000) / 1000;
+      m.usedQty = Math.round((m.usedQty + usedQty) * 1000) / 1000;
+      m.parts.push({ qty, usedQty, from: p.pool ? 'free pool' : 'own' });
+      poMap.set(p.poNo, m);
     }
-    return { ...l, poLines: [...poMap.values()].filter((p) => p.qty > 0 || p.usedQty > 0) };
+    return { ...l, poLines: [...poMap.values()] };
   });
 }
 
@@ -228,7 +232,8 @@ function StockPage({ user }) {
                             <div className="mt-0.5 text-left text-[10px] font-normal text-zinc-500">
                               {l.poLines.map((po) => (
                                 <div key={po.poNo}>
-                                  {po.poNo}: {fmt(po.qty)} {unitLabel(l.unit)}{po.usedQty > 0 ? ` (used ${fmt(po.usedQty)})` : ''}
+                                  {po.poNo}: {po.parts.map((p, i) => `${i ? ' + ' : ''}${fmt(p.qty)} (${p.from})`).join('')}{' '}
+                                  {unitLabel(l.unit)}{po.usedQty > 0 ? ` (used ${fmt(po.usedQty)})` : ''}
                                 </div>
                               ))}
                             </div>
