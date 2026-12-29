@@ -42,10 +42,11 @@ function toLines(rows) {
     const received = Number(r.receivedQty || 0);
     const ownUsed = Number(r.issuedQty || 0);
     const used = Math.round((ownUsed + Number(r.bookedUsedQty || 0) + Number(r.poolUsedQty || 0)) * 1000) / 1000;
+    const usedByOthers = Number(r.usedByOthersQty || 0);
     const free = Number(r.availableQty || 0);
     // Received but not used and not free: reserved for a PO.
-    const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
-    map.set(key, { ...r, key, items: r.item ? [r.item] : [], bomRows: [bomRow], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
+    const kept = Math.max(Math.round((received - used - usedByOthers - free) * 1000) / 1000, 0);
+    map.set(key, { ...r, key, items: r.item ? [r.item] : [], bomRows: [bomRow], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, usedByOthers, ownUsed, free, kept });
   }
   // One line per PO. Own stock and free pool stay split inside the line.
   return [...map.values()].map((l) => {
@@ -154,7 +155,7 @@ function StockPage({ user }) {
   return (
     <div className="text-zinc-900">
       <h2 className="text-lg font-semibold">MC Stock (Bulk)</h2>
-      <p className="mt-1 text-xs text-zinc-500">Received = Used + Reserved for PO + Avail. Reserved for PO = stock kept for a PO. You can still issue it.</p>
+      <p className="mt-1 text-xs text-zinc-500">Received = Used + Used by other styles + Reserved for PO + Avail. Reserved for PO = stock kept for a PO. You can still issue it.</p>
 
       <div className="my-3 flex flex-wrap gap-2">
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search style, model or article code" aria-label="Search" className={`${input} w-full sm:w-64`} />
@@ -248,7 +249,12 @@ function StockPage({ user }) {
                             </div>
                           ) : null}
                         </td>
-                        <td className={`${td} ${num}`}>{fmt(l.used)}</td>
+                        <td className={`${td} ${num}`}>
+                          {fmt(l.used)}
+                          {l.usedByOthers > 0 ? (
+                            <div className="text-[10px] text-zinc-500">+ {fmt(l.usedByOthers)} by other styles</div>
+                          ) : null}
+                        </td>
                         <td className={`${td} ${num}`}>
                           {fmt(l.kept)} {unitLabel(l.unit)}
                           {l.poLines.length ? (

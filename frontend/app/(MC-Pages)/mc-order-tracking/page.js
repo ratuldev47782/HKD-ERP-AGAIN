@@ -45,19 +45,22 @@ const FREEZE_COLS = [
   { key: 'article', label: 'Article code', w: 88 },
   { key: 'color', label: 'Color', w: 90 },
   { key: 'supplier', label: 'Supplier', w: 110 },
+  { key: 'country', label: 'Country of origin', w: 84 },
   { key: 'unit', label: 'Unit', w: 44 },
   { key: 'cons', label: 'Cons. / pc', w: 54 },
   { key: 'wastage', label: 'Wastage %', w: 54 },
   { key: 'required', label: 'Required Qty', w: 68 },
+  { key: 'unitPrice', label: 'Unit Price ($)', w: 62 },
+  { key: 'price', label: 'Total Price ($)', w: 70 },
   { key: 'need', label: 'Need to Order', w: 68 },
   { key: 'stock', label: 'Stock Qty', w: 68 },
 ];
-const W_MAT = FREEZE_COLS.slice(0, 7).map((c) => c.w);
-const W_REQ = FREEZE_COLS.slice(7, 11).map((c) => c.w);
-const W_STOCK = FREEZE_COLS.slice(11).map((c) => c.w);
+const W_MAT = FREEZE_COLS.slice(0, 8).map((c) => c.w);
+const W_REQ = FREEZE_COLS.slice(8, 14).map((c) => c.w);
+const W_STOCK = FREEZE_COLS.slice(14).map((c) => c.w);
 const W_PONO = 95; // one column per PO number
 const W_PO = [62, 70, 76]; // PO qty, Remaining, PO value
-const W_RES = [66, 76, 66, 70, 60, 80]; // Total received, Last in-house, Balance, In hand, Gmts possible, Status
+const W_RES = [66, 76, 76, 66, 74, 60, 80]; // Total received, Total issued, Last in-house, Balance, In hand, Gmts possible, Status
 const W_EXP = 66;
 const W_ACT = 66;
 const W_ADD = 58;
@@ -377,7 +380,9 @@ function Tracking({ user }) {
     });
     received = round3(received);
     const balance = round3(Math.max(row.orderedQty - received, 0));
-    const inHand = round3(row.stockQty + received);
+    const issued = round3(row.issuedQty || 0);
+    const inHand = round3(received + (Number(row.stockQty) || 0) - issued);
+    const price = round3((Number(row.unitPrice) || 0) * (Number(row.requiredQty) || 0));
     const perPc = (Number(row.consumption) || 0) * (1 + (Number(row.wastage) || 0) / 100);
     const gmts = perPc > 0 ? Math.floor((inHand + EPS) / perPc) : null;
     const value = round3(row.pos.reduce((n, p) => n + p.qty * (p.unitPrice || 0), 0));
@@ -386,7 +391,7 @@ function Tracking({ user }) {
     else if (row.needQty <= EPS && row.orderedQty <= EPS) status = 'From Stock';
     else if (balance <= EPS) status = 'Received';
     else status = 'In Transit';
-    return { received, lastIn, balance, inHand, gmts, value, status };
+    return { received, issued, lastIn, balance, inHand, price, gmts, value, status };
   };
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -741,7 +746,7 @@ function Tracking({ user }) {
                     </button>
                   </th>
 
-                  {['Total Received', 'Last In-house Date', 'Balance to Receive', 'In Hand (Stock + Received)', 'Gmts Possible (pcs)', 'Status'].map((l) => <th key={l} className={th}>{l}</th>)}
+                  {['Total Received', 'Total Issued in Production', 'Last In-house Date', 'Balance to Receive', 'In Hand (Received + Stock adj. - Issued)', 'Gmts Possible (pcs)', 'Status'].map((l) => <th key={l} className={th}>{l}</th>)}
                 </tr>
               </thead>
 
@@ -800,11 +805,14 @@ function Tracking({ user }) {
                                 {fixedTd('article', r.articleCode || '—', 'bg-white')}
                                 {fixedTd('color', r.materialColorName || '—', 'bg-white')}
                                 {fixedTd('supplier', r.supplier || '—', 'bg-white')}
+                                {fixedTd('country', r.countryOrigin || '—', 'bg-white')}
                                 {fixedTd('unit', r.unit, 'bg-white')}
 
                                 {fixedTd('cons', fmtQty(r.consumption), 'bg-white text-right tabular-nums')}
                                 {fixedTd('wastage', fmtQty(r.wastage), 'bg-white text-right tabular-nums')}
                                 {fixedTd('required', fmtQty(r.requiredQty), 'bg-white text-right tabular-nums font-semibold')}
+                                {fixedTd('unitPrice', r.unitPrice ? fmtMoney(r.unitPrice) : '—', 'bg-white text-right tabular-nums')}
+                                {fixedTd('price', <span title="Unit price × Required qty">{c.price ? fmtMoney(c.price) : '—'}</span>, 'bg-white text-right tabular-nums')}
                                 {fixedTd('need', fmtQty(r.needQty), 'bg-white text-right tabular-nums font-semibold')}
                                 {fixedTd('stock', <span title="Stock qty reserved from bulk stock on MC Purchase Orders">{fmtQty(r.stockQty)}</span>, 'bg-white text-right tabular-nums font-semibold text-amber-900')}
 
@@ -864,9 +872,10 @@ function Tracking({ user }) {
                                 <td className={`${td} bg-zinc-50`} />
 
                                 <td className={`${num} font-semibold`}>{fmtQty(c.received)}</td>
+                                <td className={`${num} font-semibold`} title="Total qty issued in production (from MC Stock)">{fmtQty(c.issued)}</td>
                                 <td className={`${td} whitespace-nowrap tabular-nums`}>{c.lastIn ? fmtDate(c.lastIn) : ''}</td>
                                 <td className={num}>{fmtQty(c.balance)}</td>
-                                <td className={num}>{fmtQty(c.inHand)}</td>
+                                <td className={num} title="Received + Stock adjusted - Total issued in production">{fmtQty(c.inHand)}</td>
                                 <td className={num}>{c.gmts === null ? '—' : fmtQty(c.gmts)}</td>
                                 <td className={td}>
                                   <span title={STATUS_HELP[c.status]} className={`whitespace-nowrap rounded-md border px-1 py-0.5 text-[10px] ${STATUS_CLS[c.status]}`}>{c.status}</span>

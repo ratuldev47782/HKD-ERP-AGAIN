@@ -14,7 +14,7 @@
  * Any signed-in user can update the logistics notes of a row (saveTrackingRow).
  */
 
-const { BulkStyle, BulkPurchaseOrder } = require('../../models/model');
+const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, norm, round3 } = require('../DevelopmentControllers/requirements');
 const { loadBoms } = require('./bulkPoController');
@@ -25,7 +25,60 @@ const ON_RECEIPT = ['etd', 'eta', 'atd', 'ata', 'awb', 'labDipStatus'];
 const LAB_DIP = ['', 'Validated', 'Not Validated', 'N/A', 'Pending'];
 
 const plain = (v) => (v?.toObject ? v.toObject() : v || {});
-const receiptDate = (r) => r.ata || r.inDate || r.eta || null;
+// only a received qty has an in date (ATA); an ETA is not an arrival
+const receiptDate = (r) => (Number(r.qty) > 0 ? r.ata || r.inDate || null : null);
+const stockKey = (o) => [o.styleNo, o.modelCode, o.season, o.articleCode].map(norm).join('|');
+
+/** style+model+season+articleCode -> total qty issued in production (same as MC Stock 'Used'). */
+async function issuedInProduction(groups) {
+  const styleNos = [...new Set(groups.map((g) => norm(g.styleNo)).filter(Boolean))];
+  const out = new Map();
+  if (!styleNos.length) return out;
+  const add = (k, qty) => out.set(k, round3((out.get(k) || 0) + (Number(qty) || 0)));
+  const docs = await BulkMaterialStock.find({ styleNo: { $in: styleNos } })
+    .select('styleNo modelCode season articleCode issuedQty')
+    .lean();
+  docs.forEach((d) => add(stockKey(d), d.issuedQty));
+  // Booked stock counts for the style whose PO line used it, not for the style that owns the stock.
+  const pos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.stockSources.0': { $exists: true } })
+    .select('lines.styleNo lines.modelCode lines.season lines.articleCode lines.stockSources')
+    .lean();
+  for (const po of pos) {
+    for (const l of po.lines || []) {
+      for (const src of l.stockSources || []) add(stockKey(l), src.usedQty);
+    }
+  }
+  return out;
+}
+
+/**
+ * Used qty is saved once per style + model + season + article, but several BOM rows
+ * can share that key. Split it across them in BOM order so it is counted only once.
+ * Returns rowId -> issued qty.
+ */
+function splitIssuedByRow(groups, issued) {
+  const rowsByKey = new Map();
+  for (const g of groups) {
+    for (const r of g.bomRows) {
+      const k = stockKey({ styleNo: g.styleNo, modelCode: g.modelCode, season: g.season, articleCode: r.articleCode });
+      if (!rowsByKey.has(k)) rowsByKey.set(k, []);
+      rowsByKey.get(k).push(r);
+    }
+  }
+
+  const out = new Map();
+  for (const [k, rows] of rowsByKey) {
+    let left = issued.get(k) || 0;
+    rows.forEach((r, i) => {
+      const has = round3((Number(r.receivedQty) || 0) + (Number(r.stockQty) || 0));
+      // the last row takes any remainder, so the total always matches MC Stock
+      const take = i === rows.length - 1 ? left : Math.min(left, has);
+      out.set(r.rowId, round3(take));
+      left = round3(left - take);
+    });
+  }
+  return out;
+}
 
 const latestReceipt = (po, rowId) =>
   (po.receipts || [])
@@ -67,6 +120,8 @@ async function getTracking(req, res, next) {
     if (!groups.length) return res.json({ boms: [] });
 
     const allRowIds = groups.flatMap((g) => g.bomRows.map((r) => r.rowId)).filter(Boolean);
+    const issued = await issuedInProduction(groups);
+    const issuedByRow = splitIssuedByRow(groups, issued);
     const pos = allRowIds.length
       ? await BulkPurchaseOrder.find({ status: 'Active', 'lines.rowId': { $in: allRowIds } })
           .sort({ createdAt: 1 })
@@ -174,9 +229,12 @@ async function getTracking(req, res, next) {
         size: r.size || '',
         unit: r.unit,
         supplier: r.supplier || '',
+        countryOrigin: r.countryOrigin || '',
+        unitPrice: Number(r.unitPrice) || 0,
         consumption: r.consumption || 0,
         wastage: r.wastage || 0,
         requiredQty: r.requiredQty,
+        issuedQty: issuedByRow.get(r.rowId) || 0,
         stockQty: r.stockQty,
         needQty: r.needQty,
         orderedQty: r.orderedQty,
