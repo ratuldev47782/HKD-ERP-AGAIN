@@ -22,15 +22,18 @@ const unitLabel = (unit) => {
 };
 
 /* One line per style + model + season + article code.
-   BOM rows with the same key share ONE stock record, so numbers are taken once, not added. */
+   BOM rows with the same key share ONE stock record, so numbers are taken once, not added.
+   Each BOM keeps its own consumption and wastage, because BOMs can differ. */
 function toLines(rows) {
   const map = new Map();
   for (const r of rows) {
     if (!r.articleCode) continue;
     const key = [r.styleNo, r.modelCode, r.season, r.articleCode].map((v) => String(v).trim().toUpperCase()).join('|');
+    const bomRow = { bomNo: r.bomNo || '-', item: r.item || '', consumption: Number(r.consumption || 0), wastage: Number(r.wastage || 0), unit: r.unit || '' };
     const line = map.get(key);
     if (line) {
       if (r.item && !line.items.includes(r.item)) line.items.push(r.item);
+      if (!line.bomRows.some((b) => b.bomNo === bomRow.bomNo)) line.bomRows.push(bomRow);
       for (const po of r.reservedBy || []) {
         if (!line.reservedBy.some((x) => x.poNo === po.poNo && x.bucket === po.bucket && x.stockId === po.stockId)) line.reservedBy.push(po);
       }
@@ -42,7 +45,7 @@ function toLines(rows) {
     const free = Number(r.availableQty || 0);
     // Received but not used and not free: reserved for a PO.
     const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
-    map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
+    map.set(key, { ...r, key, items: r.item ? [r.item] : [], bomRows: [bomRow], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
   }
   // One line per PO. Own stock and free pool stay split inside the line.
   return [...map.values()].map((l) => {
@@ -215,8 +218,28 @@ function StockPage({ user }) {
                         <td className={td}>{l.color || '-'}</td>
                         <td className={td}>{l.details || '-'}</td>
                         <td className={td}>{l.supplier || '-'}</td>
-                        <td className={`${td} ${num}`}>{fmt(l.consumption)}</td>
-                        <td className={`${td} ${num}`}>{fmt(l.wastage)}</td>
+                        <td className={`${td} ${num}`}>
+                          {l.bomRows.length > 1 ? (
+                            <div className="space-y-0.5">
+                              {l.bomRows.map((b) => (
+                                <div key={b.bomNo}><span className="text-[10px] text-zinc-500">{b.bomNo}: </span>{fmt(b.consumption)}</div>
+                              ))}
+                            </div>
+                          ) : (
+                            fmt(l.consumption)
+                          )}
+                        </td>
+                        <td className={`${td} ${num}`}>
+                          {l.bomRows.length > 1 ? (
+                            <div className="space-y-0.5">
+                              {l.bomRows.map((b) => (
+                                <div key={b.bomNo}><span className="text-[10px] text-zinc-500">{b.bomNo}: </span>{fmt(b.wastage)}</div>
+                              ))}
+                            </div>
+                          ) : (
+                            fmt(l.wastage)
+                          )}
+                        </td>
                         <td className={`${td} ${num}`}>
                           {fmt(l.received)} {unitLabel(l.unit)}
                           {l.poolQty > 0 ? (
