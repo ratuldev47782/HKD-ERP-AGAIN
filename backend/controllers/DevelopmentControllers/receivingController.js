@@ -283,6 +283,7 @@ async function updateReceipt(req, res, next) {
 /** DELETE /receiving/:poId/:receiptId — voiding receipts is disabled. */
 async function voidReceipt(req, res, next) {
   return next(new HttpError(403, 'Voiding a received material receipt is not allowed.'));
-}
+}
+
 
 module.exports = { listReceivablePos, listReceipts, createReceipts, updateReceipt, voidReceipt, receivedMap, EPS };

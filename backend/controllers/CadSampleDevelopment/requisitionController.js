@@ -7,9 +7,9 @@
  * Every item is an Article Code of that style's Development BOM:
  *   requestedQty = Pcs x Consumption x (1 + Wastage % / 100)
  *
- * Stock is checked against ONE stock document only:
- *   styleNo + modelCode + season + articleCode   (the buyer must own that style)
- * Stock of another style, model or season is never used, even with the same article code.
+ * Available stock of an article code (the buyer must own the style):
+ *   all stock left of this styleNo + modelCode + season (season completion not needed)
+ *   + stock left of other style records whose season is completed
  *
  * Submitting a requisition does NOT touch stock.
  * On approval, every item is deducted from its exact stock document
@@ -102,7 +102,10 @@ async function materialsOf({ buyer, season, styleNo, modelCode }) {
   const docOf = (a) => docs.find((d) => norm(d.articleCode) === norm(a)) || null;
 
   const articles = [...new Set(bom.rows.map((r) => norm(r.articleCode)).filter(Boolean))];
-  const pools = await stock.poolsFor(articles.map((a) => ({ styleNo, modelCode, season, articleCode: a })));
+  const pools = await stock.poolsFor(
+    articles.map((a) => ({ styleNo, modelCode, season, articleCode: a })),
+    { forRequisition: true }
+  );
 
   const seen = new Set();
   const materials = [];
@@ -236,7 +239,10 @@ async function getRequisition(req, res, next) {
 
     const items = await Promise.all(
       (doc.items || []).map(async (it) => {
-        const pool = await stock.getPool({ styleNo: doc.styleNo, modelCode: doc.modelCode, season: doc.season, articleCode: it.articleCode });
+        const pool = await stock.getPool(
+          { styleNo: doc.styleNo, modelCode: doc.modelCode, season: doc.season, articleCode: it.articleCode },
+          { forRequisition: true }
+        );
         const currentAvailableQty = round3(pool ? pool.available : 0);
         return {
           ...it,

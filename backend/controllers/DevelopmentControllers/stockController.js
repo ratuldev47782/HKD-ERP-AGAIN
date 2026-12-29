@@ -194,9 +194,11 @@ async function completedSet(keys, { session = null } = {}) {
   if (session) q.session(session);
   const boms = await q.lean();
   return new Set(boms.map((b) => styleKeyOf(b)));
-}
+}
 
-function buildPool(k, docs, completed, poTotals) {
+// forRequisition: CAD of the same style + model + season may use ALL of its own stock left,
+// including what was received against its active POs.
+function buildPool(k, docs, completed, poTotals, { forRequisition = false } = {}) {
   const key = {
     styleNo: norm(k.styleNo),
     modelCode: norm(k.modelCode),
@@ -216,9 +218,8 @@ function buildPool(k, docs, completed, poTotals) {
 
   // Own open-season stock that came in against an active PO is already counted in that
   // PO's ordered qty. Only genuine free stock (surplus) is available for a new PO.
-  const ownAvailable = own
-    ? round3(Math.max(leftOf(own) - committedReceivedOf(poTotals, poolKeyOf(own)), 0))
-    : 0;
+  const committed = own && !forRequisition ? committedReceivedOf(poTotals, poolKeyOf(own)) : 0;
+  const ownAvailable = own ? round3(Math.max(leftOf(own) - committed, 0)) : 0;
   const releasedAvailable = round3(released.reduce((n, r) => n + Math.max(r.left, 0), 0));
   const available = round3(ownAvailable + releasedAvailable);
   const poolTotal = round3(
@@ -251,7 +252,7 @@ const summary = (p) => ({
 });
 
 /** keys: [{ styleNo, modelCode, season, articleCode }] -> Map(poolKey -> pool). One query for all. */
-async function poolsFor(keys) {
+async function poolsFor(keys, options) {
   const list = keys
     .map((k) => ({
       styleNo: norm(k.styleNo),
@@ -273,19 +274,19 @@ async function poolsFor(keys) {
     const id = poolKeyOf(k);
     if (out.has(id)) continue;
     const articleDocs = docs.filter((d) => norm(d.articleCode) === k.articleCode);
-    out.set(id, buildPool(k, articleDocs, completed, poTotals));
+    out.set(id, buildPool(k, articleDocs, completed, poTotals, options));
   }
   return out;
 }
 
-async function getPool(key) {
+async function getPool(key, options) {
   const k = {
     styleNo: norm(key.styleNo),
     modelCode: norm(key.modelCode),
     season: norm(key.season),
     articleCode: norm(key.articleCode),
   };
-  const pools = await poolsFor([k]);
+  const pools = await poolsFor([k], options);
   return pools.get(poolKeyOf(k));
 }
 
@@ -389,15 +390,15 @@ async function unreserve(sources, ctx, note) {
   }
 }
 
-/** Free stock available for a pool key (same logic as Material POs). */
+/** Stock a CAD requisition of this style record can use (own stock + completed seasons). */
 async function poolAvailable(key) {
-  const pool = await getPool(key);
+  const pool = await getPool(key, { forRequisition: true });
   return pool ? round3(pool.available) : 0;
 }
 
 /**
- * Deduct `want` from the released stock pool of one article code (own open surplus first,
- * then completed seasons in season order), incrementing requisitionUsedQty.
+ * Deduct `want` of one article code (own style stock first, including received qty of its
+ * active POs, then completed seasons in season order), incrementing requisitionUsedQty.
  * Throws when less than `want` is available; rolls back its own deduction before throwing.
  */
 async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
@@ -411,9 +412,6 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
   if (!(wantQty > EPS)) return { qty: 0, sources: [] };
 
   const completed = await completedSet([k]);
-  const ownCompleted = completed.has(styleKeyOf(k));
-  const poTotals = await activePoTotals();
-  const committed = ownCompleted ? 0 : committedReceivedOf(poTotals, poolKeyOf(k));
 
   const q = DevelopmentMaterialStock.find({ articleCode: k.articleCode, styleNo: { $exists: true, $ne: '' } }).select('-ledger');
   if (session) q.session(session);
@@ -422,15 +420,13 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
   const ownDoc = docs.find((d) => styleKeyOf(d) === styleKeyOf(k)) || null;
   const candidates = [];
   if (ownDoc) {
-    const cap = ownCompleted
-      ? Math.max(leftOf(ownDoc), 0)
-      : Math.max(leftOf(ownDoc) - committed, 0);
-    if (cap > EPS) candidates.push({ doc: ownDoc, capacity: round3(cap), committed });
+    const cap = Math.max(leftOf(ownDoc), 0);
+    if (cap > EPS) candidates.push({ doc: ownDoc, capacity: round3(cap) });
   }
   const released = docs
     .filter((d) => completed.has(styleKeyOf(d)) && styleKeyOf(d) !== styleKeyOf(k))
     .sort((a, b) => (seasonRank(a.season) ?? 0) - (seasonRank(b.season) ?? 0) || styleKeyOf(a).localeCompare(styleKeyOf(b)))
-    .map((d) => ({ doc: d, capacity: round3(Math.max(leftOf(d), 0)), committed: 0 }))
+    .map((d) => ({ doc: d, capacity: round3(Math.max(leftOf(d), 0)) }))
     .filter((c) => c.capacity > EPS);
   candidates.push(...released);
 
@@ -439,14 +435,27 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
   for (const c of candidates) {
     while (left > EPS && c.capacity > EPS) {
       const take = round3(Math.min(left, c.capacity));
-      const maxAllowed = round3(
-        (c.doc.receivedQty || 0) -
-          (c.doc.reservedQty || 0) -
-          (c.doc.releasedUsedQty || 0) -
-          (c.doc.requisitionUsedQty || 0) -
-          c.committed
-      );
-      const guard = { _id: c.doc._id, requisitionUsedQty: { $lte: round3(maxAllowed - take + EPS) } };
+      // Atomic guard: what is left in the database right now must still cover `take`.
+      const guard = {
+        _id: c.doc._id,
+        $expr: {
+          $gte: [
+            {
+              $subtract: [
+                { $ifNull: ['$receivedQty', 0] },
+                {
+                  $add: [
+                    { $ifNull: ['$reservedQty', 0] },
+                    { $ifNull: ['$releasedUsedQty', 0] },
+                    { $ifNull: ['$requisitionUsedQty', 0] },
+                  ],
+                },
+              ],
+            },
+            round3(take - EPS),
+          ],
+        },
+      };
       const update = {
         $inc: { requisitionUsedQty: take },
         $push: { ledger: ledgerEntry('Requisition', '', take, { ...ctx, season: k.season, note: ctx?.note || '' }) },
@@ -457,7 +466,6 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
       if (!updated) break;
       left = round3(left - take);
       c.capacity = round3(c.capacity - take);
-      c.doc.requisitionUsedQty = (c.doc.requisitionUsedQty || 0) + take;
       const same = sources.find((s) => s.stockId === String(c.doc._id));
       if (same) same.qty = round3(same.qty + take);
       else sources.push({ stockId: String(c.doc._id), qty: take });
@@ -842,7 +850,7 @@ module.exports = {
   deductRequisitionPool,
   summary,
   reserve,
-  unreserve,
+  unreserve,
   // routes
   listStockRecords,
   listStockMaterials,
