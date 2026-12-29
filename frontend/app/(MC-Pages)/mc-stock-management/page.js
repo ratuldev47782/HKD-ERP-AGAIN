@@ -32,17 +32,17 @@ function toLines(rows) {
     if (line) {
       if (r.item && !line.items.includes(r.item)) line.items.push(r.item);
       for (const po of r.reservedBy || []) {
-        if (!line.reservedBy.some((x) => x.poNo === po.poNo && x.bucket === po.bucket)) line.reservedBy.push(po);
+        if (!line.reservedBy.some((x) => x.poNo === po.poNo && x.bucket === po.bucket && x.stockId === po.stockId)) line.reservedBy.push(po);
       }
       continue;
     }
     const received = Number(r.receivedQty || 0);
     const ownUsed = Number(r.issuedQty || 0);
-    const used = Math.round((ownUsed + Number(r.bookedUsedQty || 0)) * 1000) / 1000;
+    const used = Math.round((ownUsed + Number(r.bookedUsedQty || 0) + Number(r.poolUsedQty || 0)) * 1000) / 1000;
     const free = Number(r.availableQty || 0);
     // Received but not used and not free: reserved for a PO.
     const kept = Math.max(Math.round((received - used - free) * 1000) / 1000, 0);
-    map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, used, ownUsed, free, kept });
+    map.set(key, { ...r, key, items: r.item ? [r.item] : [], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, ownUsed, free, kept });
   }
   return [...map.values()];
 }
@@ -103,14 +103,8 @@ function StockPage({ user }) {
 
   const saveUsed = (e, l) => {
     e.preventDefault();
-    const qty = Number(new FormData(e.currentTarget).get('qty'));
-    act('/bulk/stock/issue', { ...keyBody(l), articleCode: l.articleCode, qty }, `Used quantity saved for ${l.articleCode}.`);
-  };
-
-  const saveBooked = (e, l, po) => {
-    e.preventDefault();
     const qty = new FormData(e.currentTarget).get('qty');
-    act('/bulk/stock/use-booked', { stockId: po.stockId, bucket: po.bucket, poNo: po.poNo, qty }, `Used quantity of ${po.poNo} saved for ${l.articleCode}.`);
+    act('/bulk/stock/issue-total', { ...keyBody(l), articleCode: l.articleCode, qty }, `Used quantity saved for ${l.articleCode}.`);
   };
 
   const toggleSeason = (l) => {
@@ -209,7 +203,14 @@ function StockPage({ user }) {
                         <td className={td}>{l.supplier || '-'}</td>
                         <td className={`${td} ${num}`}>{fmt(l.consumption)}</td>
                         <td className={`${td} ${num}`}>{fmt(l.wastage)}</td>
-                        <td className={`${td} ${num}`}>{fmt(l.received)} {unitLabel(l.unit)}</td>
+                        <td className={`${td} ${num}`}>
+                          {fmt(l.received)} {unitLabel(l.unit)}
+                          {l.poolQty > 0 ? (
+                            <div className="text-[10px] font-normal text-zinc-500">
+                              {fmt(l.ownReceived)} own + {fmt(l.poolQty)} free pool
+                            </div>
+                          ) : null}
+                        </td>
                         <td className={`${td} ${num}`}>{fmt(l.used)}</td>
                         <td className={`${td} ${num}`}>
                           {fmt(l.kept)}
@@ -235,21 +236,14 @@ function StockPage({ user }) {
                           <td colSpan={COLS} className={td}>
                             <div className="flex flex-wrap items-center gap-3">
                               {l.received > 0 ? (
-                                <form key={l.ownUsed} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-1.5">
-                                  <label htmlFor={`used-${l.key}`}>Used from unbooked stock (total)</label>
-                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" defaultValue={l.ownUsed} className={`${input} w-24 text-right`} />
+                                <form key={l.used} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-1.5">
+                                  <label htmlFor={`used-${l.key}`}>Used in production (total)</label>
+                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" required defaultValue={l.used} className={`${input} w-24 text-right`} />
                                   <button type="submit" disabled={busy} className={btn}>Save</button>
                                 </form>
                               ) : (
                                 <span className="text-zinc-500">Nothing received yet.</span>
                               )}
-                              {l.reservedBy.filter((po) => po.bucket !== 'Received').map((po) => (
-                                <form key={`${po.poNo}-${po.bucket}-${po.usedQty}`} onSubmit={(e) => saveBooked(e, l, po)} className="flex items-center gap-1.5">
-                                  <label>Used from {po.poNo} booking (total)</label>
-                                  <input name="qty" type="number" min={0} step="any" required defaultValue={po.usedQty || 0} aria-label={`Used from ${po.poNo}`} className={`${input} w-24 text-right`} />
-                                  <button type="submit" disabled={busy} className={btn}>Save</button>
-                                </form>
-                              ))}
                               <button type="button" onClick={() => toggleSeason(l)} disabled={busy} className={btn}>
                                 {l.completed ? 'Reopen season' : 'End season'}
                               </button>

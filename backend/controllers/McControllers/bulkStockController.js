@@ -740,6 +740,31 @@ async function listStockSummary(req, res, next) {
       : [];
     const completed = new Set(styles.filter((s) => s.seasonCompletedAt).map((s) => styleKeyOf(s)));
     const poTotals = await activePoTotals();
+
+    // Free-pool stock booked for a style by PO lines (stockSources on another style's stock doc).
+    // Example: STK-BLK PO line for BULK-002 books 400 Yds from the ended BULK-001 free pool.
+    const sourcePos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.stockSources.0': { $exists: true } })
+      .select('poNo lines.styleNo lines.modelCode lines.season lines.articleCode lines.stockSources')
+      .sort({ createdAt: 1 })
+      .lean();
+    const poolBookings = new Map(); // poolKey -> Map(poNo|stockId|bucket -> { poNo, bucket, stockId, qty, usedQty })
+    for (const po of sourcePos) {
+      for (const l of po.lines || []) {
+        if (!norm(l.articleCode)) continue;
+        const key = poolKeyOf(l);
+        for (const src of l.stockSources || []) {
+          const qty = round3(Number(src.qty) || 0);
+          if (!src.stockId || !(qty > EPS)) continue;
+          if (!poolBookings.has(key)) poolBookings.set(key, new Map());
+          const bucketKey = `${po.poNo}|${src.stockId}|${src.bucket || 'Own'}`;
+          const map = poolBookings.get(key);
+          const cur = map.get(bucketKey) || { poNo: po.poNo, bucket: src.bucket || 'Own', stockId: String(src.stockId), qty: 0, usedQty: 0 };
+          cur.qty = round3(cur.qty + qty);
+          cur.usedQty = round3(cur.usedQty + (Number(src.usedQty) || 0));
+          map.set(bucketKey, cur);
+        }
+      }
+    }
     const reservedCache = new Map();
     const reservedByOf = (d) => {
       if (!d) return [];
@@ -785,6 +810,23 @@ async function listStockSummary(req, res, next) {
       for (const b of s.boms || []) {
         for (const r of b.rows || []) {
           const d = norm(r.articleCode) ? docOf(s, r.articleCode) : null;
+          const pk = norm(r.articleCode) ? poolKeyOf({ styleNo: s.styleNo, modelCode: s.modelCode, season: s.season, articleCode: r.articleCode }) : '';
+          // Booked free-pool stock of another style/season belongs to this style material too.
+          const poolEntries = pk ? [...(poolBookings.get(pk)?.values() || [])].filter((e) => !d || e.stockId !== String(d._id)) : [];
+          const poolQty = round3(poolEntries.reduce((n, e) => n + e.qty, 0));
+          const poolUsedQty = round3(poolEntries.reduce((n, e) => n + e.usedQty, 0));
+          const ownReceivedQty = round3(d?.receivedQty || 0);
+          const reservedBy = [...reservedByOf(d)];
+          for (const e of poolEntries) {
+            const same = reservedBy.find((x) => x.poNo === e.poNo && x.bucket === e.bucket && x.stockId === e.stockId);
+            const leftQty = round3(Math.max(e.qty - e.usedQty, 0));
+            if (same) {
+              same.qty = round3(same.qty + leftQty);
+              same.usedQty = round3((same.usedQty || 0) + e.usedQty);
+            } else {
+              reservedBy.push({ poNo: e.poNo, bucket: e.bucket, qty: leftQty, usedQty: e.usedQty, stockId: e.stockId });
+            }
+          }
           rows.push({
             key: `${s._id}|${b._id}|${r.rowId}`,
             styleId: String(s._id),
@@ -810,12 +852,15 @@ async function listStockSummary(req, res, next) {
             wastage: round3(r.wastage || 0),
             unit: r.unit || '',
             completed: completed.has(styleKeyOf(s)),
-            receivedQty: round3(d?.receivedQty || 0),
+            receivedQty: round3(ownReceivedQty + poolQty),
+            ownReceivedQty,
+            poolQty,
+            poolUsedQty,
             reservedQty: round3(d?.reservedQty || 0),
             releasedUsedQty: round3(d?.releasedUsedQty || 0),
             issuedQty: round3(d?.issuedQty || 0),
             bookedUsedQty: round3(d?.bookedUsedQty || 0),
-            reservedBy: reservedByOf(d),
+            reservedBy,
             availableQty: d ? freeOf(d, poTotals) : 0,
           });
         }
@@ -950,6 +995,165 @@ async function useBookedStock(req, res, next) {
   }
 }
 
+/**
+ * POST /bulk/stock/issue-total  body: { styleNo, modelCode, season, articleCode, qty }
+ * qty = TOTAL material used in production for this style + model + season + article.
+ * The server splits the total: own stock first, then own PO bookings, then free-pool bookings.
+ */
+async function issueTotalStock(req, res, next) {
+  try {
+    const k = normalizeKey(req.body);
+    const total = round3(Number(req.body.qty));
+    if (!k.styleNo || !k.modelCode || !k.season || !k.articleCode) {
+      throw new HttpError(400, 'Style, model, season and article code are required.');
+    }
+    if (req.body.qty === '' || req.body.qty === null || req.body.qty === undefined || !Number.isFinite(total) || total < 0) {
+      throw new HttpError(400, 'Used quantity must be 0 or more.');
+    }
+
+    await syncStockFromReceipts();
+    const doc = await BulkMaterialStock.findOne(k).select('-ledger').lean();
+    const pos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.stockSources.0': { $exists: true } })
+      .select('poNo customer lines.styleNo lines.modelCode lines.season lines.articleCode lines.stockSources')
+      .sort({ createdAt: 1 });
+
+    const keyOf = (o) => `${norm(o.styleNo)}|${norm(o.modelCode)}|${norm(o.season)}|${norm(o.articleCode)}`;
+    const wantKey = poolKeyOf(k);
+    const ownId = doc ? String(doc._id) : '';
+    const ownMap = new Map();
+    const poolMap = new Map();
+    for (const po of pos) {
+      for (const l of po.lines || []) {
+        const lineMatches = keyOf(l) === wantKey;
+        for (const src of l.stockSources || []) {
+          const stockId = String(src.stockId || '');
+          if (!stockId) continue;
+          const bucket = src.bucket === 'Released' ? 'Released' : 'Own';
+          const isOwn = Boolean(ownId) && stockId === ownId;
+          if (!isOwn && !lineMatches) continue;
+          const map = isOwn ? ownMap : poolMap;
+          const mkey = `${po._id}|${stockId}|${bucket}`;
+          if (!map.has(mkey)) map.set(mkey, { po, stockId, bucket, qty: 0, usedQty: 0, refs: [] });
+          const e = map.get(mkey);
+          const q = round3(Number(src.qty) || 0);
+          e.qty = round3(e.qty + q);
+          e.usedQty = round3(e.usedQty + (Number(src.usedQty) || 0));
+          e.refs.push({ source: src, qty: q });
+        }
+      }
+    }
+    const bookings = [...ownMap.values(), ...poolMap.values()];
+
+    const ownIssued = round3(doc?.issuedQty || 0);
+    const capOwn = doc
+      ? round3(Math.max((doc.receivedQty || 0) - (doc.reservedQty || 0) - (doc.releasedUsedQty || 0) - (doc.bookedUsedQty || 0), 0))
+      : 0;
+    const capBooked = round3(bookings.reduce((n, e) => n + e.qty, 0));
+    const maxTotal = round3(capOwn + capBooked);
+    if (total > maxTotal + EPS) {
+      throw new HttpError(409, `Used quantity is more than the received stock. Maximum is ${maxTotal}.`);
+    }
+
+    let left = total;
+    const newIssued = round3(Math.min(left, capOwn));
+    left = round3(left - newIssued);
+    const moves = [];
+    for (const e of bookings) {
+      const target = round3(Math.min(left, e.qty));
+      left = round3(left - target);
+      e.target = target;
+      const delta = round3(target - e.usedQty);
+      if (Math.abs(delta) > EPS) moves.push({ e, delta });
+    }
+
+    const by = whoIs(req.currentUser);
+    const applyMove = async (m) => {
+      const { e, delta } = m;
+      const field = e.bucket === 'Own' ? 'reservedQty' : 'releasedUsedQty';
+      const filter = {
+        _id: e.stockId,
+        ...(delta > 0 ? { [field]: { $gte: round3(delta - EPS) } } : { bookedUsedQty: { $gte: round3(-delta - EPS) } }),
+      };
+      const ctx = {
+        by,
+        poId: e.po._id,
+        poNo: e.po.poNo,
+        buyer: e.po.customer,
+        styleNo: k.styleNo,
+        modelCode: k.modelCode,
+        season: k.season,
+        note: `Used in production total set to ${total}`,
+      };
+      const out = await BulkMaterialStock.updateOne(filter, {
+        $inc: { [field]: -delta, bookedUsedQty: delta },
+        $push: { ledger: ledgerEntry('Issue', e.bucket, delta, ctx) },
+      });
+      if (!out.matchedCount) throw new HttpError(409, 'The stock changed. Reload and try again.');
+    };
+
+    const applied = [];
+    let issuedApplied = 0;
+    try {
+      const issuedDelta = round3(newIssued - ownIssued);
+      if (doc && Math.abs(issuedDelta) > EPS) {
+        const out = await BulkMaterialStock.updateOne(
+          {
+            _id: doc._id,
+            $expr: {
+              $gte: [
+                {
+                  $subtract: [
+                    { $ifNull: ['$receivedQty', 0] },
+                    { $add: [{ $ifNull: ['$reservedQty', 0] }, { $ifNull: ['$releasedUsedQty', 0] }, { $ifNull: ['$bookedUsedQty', 0] }] },
+                  ],
+                },
+                round3(newIssued - EPS),
+              ],
+            },
+          },
+          {
+            $set: { issuedQty: newIssued },
+            $push: { ledger: ledgerEntry('Issue', 'Own', issuedDelta, { by, ...k, note: `Used in production total set to ${total}` }) },
+          }
+        );
+        if (!out.matchedCount) throw new HttpError(409, 'The stock changed. Reload and try again.');
+        issuedApplied = issuedDelta;
+      }
+      for (const m of moves) {
+        await applyMove(m);
+        applied.push(m);
+      }
+      for (const e of bookings) {
+        if (Math.abs(e.target - e.usedQty) <= EPS) continue;
+        let rem = e.target;
+        for (const ref of e.refs) {
+          const u = round3(Math.min(ref.qty, rem));
+          ref.source.usedQty = u;
+          rem = round3(rem - u);
+        }
+        await e.po.save();
+      }
+    } catch (error) {
+      for (const m of [...applied].reverse()) {
+        await applyMove({ e: m.e, delta: -m.delta }).catch(() => {});
+      }
+      if (issuedApplied) {
+        await BulkMaterialStock.updateOne(
+          { _id: doc._id },
+          {
+            $inc: { issuedQty: -issuedApplied },
+            $push: { ledger: ledgerEntry('Issue', 'Own', -issuedApplied, { by, ...k, note: 'Rollback' }) },
+          }
+        ).catch(() => {});
+      }
+      throw error;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
 /** POST /bulk/stock/reopen-season  body: { styleNo, modelCode, season } */
 async function reopenSeason(req, res, next) {
   try {
@@ -992,6 +1196,7 @@ module.exports = {
   listStockSummary,
   completeSeason,
   issueStock,
+  issueTotalStock,
   useBookedStock,
   reopenSeason,
 };
