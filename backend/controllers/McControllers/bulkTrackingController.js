@@ -18,6 +18,7 @@ const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock } = require('../../model
 const { HttpError } = require('../userControllers/userController');
 const { EPS, norm, round3 } = require('../DevelopmentControllers/requirements');
 const { loadBoms } = require('./bulkPoController');
+const { atomic } = require('./stockTx');
 
 const TEXT = ['responsible', 'easySampleOrder', 'labDipStatus', 'awb', 'parcelWeight', 'dataSheet', 'remarks'];
 const DATES = ['etd', 'eta', 'atd', 'ata'];
@@ -400,4 +401,4 @@ async function saveTrackingRow(req, res, next) {
   }
 }
 
-module.exports = { listTrackingOptions, getTracking, lookupInvoice, saveTrackingRow };
+module.exports = { listTrackingOptions, getTracking, lookupInvoice, saveTrackingRow: atomic(saveTrackingRow) };

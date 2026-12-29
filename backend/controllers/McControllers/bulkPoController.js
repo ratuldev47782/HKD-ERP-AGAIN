@@ -25,6 +25,7 @@ const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock, SHIPPING_TERMS, PAYMENT
 const { HttpError, isAdmin } = require('../userControllers/userController');
 const { EPS, norm, round3, calcRequiredExact, calcNeed } = require('../DevelopmentControllers/requirements');
 const stock = require('./bulkStockController');
+const { atomic } = require('./stockTx');
 
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const toClient = ({ _id, ...rest }) => ({ id: String(_id), ...rest });
@@ -113,18 +114,17 @@ async function loadBoms(filter = {}) {
     if (changed) await s.save();
   }
   const rowIds = styles.flatMap((s) => s.boms.flatMap((b) => b.rows.map((r) => r.rowId)));
-  const [ordered, adjusted, poLines, pools] = await Promise.all([
-    orderedByRowBulk(rowIds),
-    adjustedByRowBulk(rowIds),
-    poLinesByRowBulk(rowIds),
-    stock.poolsFor(
-      styles.flatMap((s) =>
-        s.boms.flatMap((b) =>
-          b.rows.map((r) => ({ styleNo: s.styleNo, modelCode: s.modelCode, season: s.season, articleCode: r.articleCode }))
-        )
+  // One after another: parallel queries are not allowed inside a transaction.
+  const ordered = await orderedByRowBulk(rowIds);
+  const adjusted = await adjustedByRowBulk(rowIds);
+  const poLines = await poLinesByRowBulk(rowIds);
+  const pools = await stock.poolsFor(
+    styles.flatMap((s) =>
+      s.boms.flatMap((b) =>
+        b.rows.map((r) => ({ styleNo: s.styleNo, modelCode: s.modelCode, season: s.season, articleCode: r.articleCode }))
       )
-    ),
-  ]);
+    )
+  );
 
   return styles.flatMap((s) =>
     s.boms.map((b) => {
@@ -218,10 +218,8 @@ async function nextPoNo(type = 'PO-BLK') {
   const d = new Date();
   const prefix = `${type}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}-`;
   const rx = new RegExp(`^${prefix}`);
-  const [pos, ledgerNos] = await Promise.all([
-    BulkPurchaseOrder.find({ poNo: rx }).select('poNo').lean(),
-    BulkMaterialStock.distinct('ledger.poNo', { 'ledger.poNo': rx }),
-  ]);
+  const pos = await BulkPurchaseOrder.find({ poNo: rx }).select('poNo').lean();
+  const ledgerNos = await BulkMaterialStock.distinct('ledger.poNo', { 'ledger.poNo': rx });
   let max = 0;
   for (const poNo of [...pos.map((p) => p.poNo), ...(ledgerNos || [])]) {
     const n = Number(String(poNo).slice(prefix.length));
@@ -826,8 +824,8 @@ module.exports = {
   listSeasons,
   listMaterials,
   listPos,
-  createPo,
-  updatePoLine,
-  cancelPo,
-  deletePo,
+  createPo: atomic(createPo),
+  updatePoLine: atomic(updatePoLine),
+  cancelPo: atomic(cancelPo),
+  deletePo: atomic(deletePo),
 };

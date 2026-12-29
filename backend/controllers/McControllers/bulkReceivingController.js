@@ -18,6 +18,7 @@ const { BulkPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('../DevelopmentControllers/requirements');
 const bulkStock = require('./bulkStockController');
+const { atomic } = require('./stockTx');
 
 const LAB_DIP_STATUSES = ['Validated', 'Not Validated', 'N/A', 'Pending'];
 const SHIP_MODES = ['', 'FCL', 'LCL', 'Air Freight', 'Courier', 'Sea-Air', 'Air-Sea', 'By Road', 'By Rail', 'Hand Carry', 'Break Bulk', 'Local Delivery'];
@@ -383,4 +384,4 @@ async function voidReceipt(req, res, next) {
   return next(new HttpError(403, 'Voiding a received material receipt is not allowed.'));
 }
 
-module.exports = { listReceivablePos, listReceipts, createReceipts, updateReceipt, voidReceipt, receivedMap, EPS };
+module.exports = { listReceivablePos, listReceipts, createReceipts: atomic(createReceipts), updateReceipt: atomic(updateReceipt), voidReceipt, receivedMap, EPS };

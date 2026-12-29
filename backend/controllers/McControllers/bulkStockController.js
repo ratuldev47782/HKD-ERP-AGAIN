@@ -26,6 +26,7 @@ const crypto = require('crypto');
 const { BulkMaterialStock, BulkPurchaseOrder, BulkStyle } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3, norm } = require('../DevelopmentControllers/requirements');
+const { locked, atomic } = require('./stockTx');
 
 const whoIs = (u) => ({ userId: u._id, username: u.username });
 const normalizeKey = (k = {}) => ({
@@ -72,7 +73,7 @@ function ledgerEntry(type, bucket, qty, ctx = {}) {
 }
 
 /** Rebuild receivedQty of every BulkMaterialStock document from valid bulk PO receipts. */
-async function syncStockFromReceipts() {
+async function syncStockNow() {
   const agg = await BulkPurchaseOrder.aggregate([
     { $match: { status: 'Active' } },
     { $unwind: '$receipts' },
@@ -128,6 +129,8 @@ async function syncStockFromReceipts() {
   if (ops.length) await BulkMaterialStock.bulkWrite(ops, { ordered: false });
   return totals;
 }
+
+const syncStockFromReceipts = () => locked(syncStockNow);
 
 /** Stock committed to active Bulk POs: min(PO qty, received), counted per PO line. */
 async function activePoTotals() {
@@ -207,10 +210,9 @@ async function completedSet(keys) {
 }
 
 /**
- * Qty of one stock document that is genuinely free. Receipts already received against an
- * active Bulk PO of the same style + model + season + article code stay committed to that
- * PO, even after the season is ended. They become free only when the season's PO is
- * cancelled/closed or the received qty is marked used in production.
+ * Qty of one stock document that is genuinely free. While the season is open, received
+ * qty of an active PO stays committed to that PO. After the season is ended everything
+ * that is not booked or used is free.
  */
 function freeOf(doc, poTotals) {
   const left = Math.max(leftOf(doc), 0);
@@ -732,22 +734,22 @@ async function listStockSummary(req, res, next) {
       .sort({ styleNo: 1, modelCode: 1, season: 1 })
       .lean();
     const styleNos = [...new Set(styles.map((s) => norm(s.styleNo)).filter(Boolean))];
-    // Ledger is read only to show which PO reserved the material (Reserve - Unreserve per PO).
     const docs = styleNos.length
       ? await BulkMaterialStock.find({ styleNo: { $in: styleNos } })
-          .select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty bookedUsedQty releasedUsedQty ledger.type ledger.bucket ledger.qty ledger.poNo')
+          .select('styleNo modelCode season articleCode receivedQty reservedQty issuedQty bookedUsedQty releasedUsedQty')
           .lean()
       : [];
     const completed = new Set(styles.filter((s) => s.seasonCompletedAt).map((s) => styleKeyOf(s)));
     const poTotals = await activePoTotals();
 
-    // Free-pool stock booked for a style by PO lines (stockSources on another style's stock doc).
-    // Example: STK-BLK PO line for BULK-002 books 400 Yds from the ended BULK-001 free pool.
+    // Every booking belongs to the style of the PO line that made it, even when the material
+    // sits in another style's stock record (free pool). So usage is shown once, under that style.
     const sourcePos = await BulkPurchaseOrder.find({ status: 'Active', 'lines.stockSources.0': { $exists: true } })
       .select('poNo lines.styleNo lines.modelCode lines.season lines.articleCode lines.stockSources')
       .sort({ createdAt: 1 })
       .lean();
-    const poolBookings = new Map(); // poolKey -> Map(poNo|stockId|bucket -> { poNo, bucket, stockId, qty, usedQty })
+    const bookingsByLine = new Map(); // line poolKey -> Map(poNo|stockId|bucket -> booking)
+    const bookings = []; // every booking with the poolKey of its PO line
     for (const po of sourcePos) {
       for (const l of po.lines || []) {
         if (!norm(l.articleCode)) continue;
@@ -755,45 +757,31 @@ async function listStockSummary(req, res, next) {
         for (const src of l.stockSources || []) {
           const qty = round3(Number(src.qty) || 0);
           if (!src.stockId || !(qty > EPS)) continue;
-          if (!poolBookings.has(key)) poolBookings.set(key, new Map());
-          const bucketKey = `${po.poNo}|${src.stockId}|${src.bucket || 'Own'}`;
-          const map = poolBookings.get(key);
-          const cur = map.get(bucketKey) || { poNo: po.poNo, bucket: src.bucket || 'Own', stockId: String(src.stockId), qty: 0, usedQty: 0 };
+          const bucket = src.bucket || 'Own';
+          const usedQty = round3(Number(src.usedQty) || 0);
+          const stockId = String(src.stockId);
+          if (!bookingsByLine.has(key)) bookingsByLine.set(key, new Map());
+          const map = bookingsByLine.get(key);
+          const id = `${po.poNo}|${stockId}|${bucket}`;
+          const cur = map.get(id) || { poNo: po.poNo, bucket, stockId, qty: 0, usedQty: 0 };
           cur.qty = round3(cur.qty + qty);
-          cur.usedQty = round3(cur.usedQty + (Number(src.usedQty) || 0));
-          map.set(bucketKey, cur);
+          cur.usedQty = round3(cur.usedQty + usedQty);
+          map.set(id, cur);
+          bookings.push({ key, stockId, qty, usedQty });
         }
       }
     }
-    const reservedCache = new Map();
-    const reservedByOf = (d) => {
-      if (!d) return [];
-      const cacheKey = String(d._id);
-      if (reservedCache.has(cacheKey)) return reservedCache.get(cacheKey);
-      const map = new Map();
-      const used = new Map();
-      for (const e of d.ledger || []) {
-        if (!e.poNo || !['Reserve', 'Unreserve', 'Issue'].includes(e.type)) continue;
-        const k = `${e.poNo}|${e.bucket || 'Own'}`;
-        const q = Number(e.qty) || 0;
-        if (e.type === 'Issue') used.set(k, round3((used.get(k) || 0) + q));
-        map.set(k, round3((map.get(k) || 0) + (e.type === 'Reserve' ? q : -q)));
-      }
-      // Receipts received against active POs are also kept for a PO even without a Reserve entry.
+    // Received qty still kept for the active POs of this style (not booked, not used).
+    const keptForPos = (d) => {
       const pk = poolKeyOf(d);
       let remaining = committedReceivedOf(poTotals, pk, d.issuedQty);
+      const out = [];
       for (const po of poTotals.byPo.get(pk) || []) {
         if (remaining <= EPS) break;
         const take = round3(Math.min(po.qty, remaining));
-        if (take > EPS) {
-          map.set(`${po.poNo}|Received`, round3((map.get(`${po.poNo}|Received`) || 0) + take));
-        }
+        if (take > EPS) out.push({ poNo: po.poNo, bucket: 'Received', stockId: String(d._id), qty: take, usedQty: 0, pool: false });
         remaining = round3(remaining - take);
       }
-      const out = [...map.entries()]
-        .filter(([k, qty]) => qty > EPS || (used.get(k) || 0) > EPS)
-        .map(([k, qty]) => ({ poNo: k.split('|')[0], bucket: k.split('|')[1], qty: round3(qty), usedQty: used.get(k) || 0, stockId: String(d._id), pool: false }));
-      reservedCache.set(cacheKey, out);
       return out;
     };
     const docOf = (s, articleCode) =>
@@ -811,22 +799,20 @@ async function listStockSummary(req, res, next) {
         for (const r of b.rows || []) {
           const d = norm(r.articleCode) ? docOf(s, r.articleCode) : null;
           const pk = norm(r.articleCode) ? poolKeyOf({ styleNo: s.styleNo, modelCode: s.modelCode, season: s.season, articleCode: r.articleCode }) : '';
-          // Booked free-pool stock of another style/season belongs to this style material too.
-          const poolEntries = pk ? [...(poolBookings.get(pk)?.values() || [])].filter((e) => !d || e.stockId !== String(d._id)) : [];
-          const poolQty = round3(poolEntries.reduce((n, e) => n + e.qty, 0));
-          const poolUsedQty = round3(poolEntries.reduce((n, e) => n + e.usedQty, 0));
+          const ownId = d ? String(d._id) : '';
+          const mine = pk ? [...(bookingsByLine.get(pk)?.values() || [])] : [];
+          const fromPool = mine.filter((e) => e.stockId !== ownId);
+          const poolQty = round3(fromPool.reduce((n, e) => n + e.qty, 0));
+          const poolUsedQty = round3(fromPool.reduce((n, e) => n + e.usedQty, 0));
+          const ownBookedUsed = round3(mine.filter((e) => e.stockId === ownId).reduce((n, e) => n + e.usedQty, 0));
+          // Booked from this style's stock by OTHER styles (used or not yet used).
+          const others = d ? bookings.filter((e) => e.stockId === ownId && e.key !== pk) : [];
+          const usedByOthersQty = round3(others.reduce((n, e) => n + e.qty, 0));
           const ownReceivedQty = round3(d?.receivedQty || 0);
-          const reservedBy = [...reservedByOf(d)];
-          for (const e of poolEntries) {
-            const same = reservedBy.find((x) => x.poNo === e.poNo && x.bucket === e.bucket && x.stockId === e.stockId);
-            const leftQty = round3(Math.max(e.qty - e.usedQty, 0));
-            if (same) {
-              same.qty = round3(same.qty + leftQty);
-              same.usedQty = round3((same.usedQty || 0) + e.usedQty);
-            } else {
-              reservedBy.push({ poNo: e.poNo, bucket: e.bucket, qty: leftQty, usedQty: e.usedQty, stockId: e.stockId, pool: true });
-            }
-          }
+          const reservedBy = [
+            ...mine.map((e) => ({ ...e, qty: round3(Math.max(e.qty - e.usedQty, 0)), pool: e.stockId !== ownId })),
+            ...(d ? keptForPos(d) : []),
+          ];
           rows.push({
             key: `${s._id}|${b._id}|${r.rowId}`,
             styleId: String(s._id),
@@ -859,7 +845,8 @@ async function listStockSummary(req, res, next) {
             reservedQty: round3(d?.reservedQty || 0),
             releasedUsedQty: round3(d?.releasedUsedQty || 0),
             issuedQty: round3(d?.issuedQty || 0),
-            bookedUsedQty: round3(d?.bookedUsedQty || 0),
+            bookedUsedQty: ownBookedUsed,
+            usedByOthersQty,
             reservedBy,
             availableQty: d ? freeOf(d, poTotals) : 0,
           });
@@ -1019,19 +1006,16 @@ async function issueTotalStock(req, res, next) {
 
     const keyOf = (o) => `${norm(o.styleNo)}|${norm(o.modelCode)}|${norm(o.season)}|${norm(o.articleCode)}`;
     const wantKey = poolKeyOf(k);
-    const ownId = doc ? String(doc._id) : '';
-    const ownMap = new Map();
-    const poolMap = new Map();
+    // Only bookings made by PO lines of THIS style are touched. Other styles' bookings are
+    // theirs, even when the material comes from this style's stock record.
+    const map = new Map();
     for (const po of pos) {
       for (const l of po.lines || []) {
-        const lineMatches = keyOf(l) === wantKey;
+        if (keyOf(l) !== wantKey) continue;
         for (const src of l.stockSources || []) {
           const stockId = String(src.stockId || '');
           if (!stockId) continue;
           const bucket = src.bucket === 'Released' ? 'Released' : 'Own';
-          const isOwn = Boolean(ownId) && stockId === ownId;
-          if (!isOwn && !lineMatches) continue;
-          const map = isOwn ? ownMap : poolMap;
           const mkey = `${po._id}|${stockId}|${bucket}`;
           if (!map.has(mkey)) map.set(mkey, { po, stockId, bucket, qty: 0, usedQty: 0, refs: [] });
           const e = map.get(mkey);
@@ -1042,29 +1026,44 @@ async function issueTotalStock(req, res, next) {
         }
       }
     }
-    const bookings = [...ownMap.values(), ...poolMap.values()];
+    const bookings = [...map.values()];
 
     const ownIssued = round3(doc?.issuedQty || 0);
+    // Own stock that nobody has booked.
     const capOwn = doc
       ? round3(Math.max((doc.receivedQty || 0) - (doc.reservedQty || 0) - (doc.releasedUsedQty || 0) - (doc.bookedUsedQty || 0), 0))
       : 0;
-    const capBooked = round3(bookings.reduce((n, e) => n + e.qty, 0));
-    const maxTotal = round3(capOwn + capBooked);
+    const current = round3(ownIssued + bookings.reduce((n, e) => n + e.usedQty, 0));
+    const maxTotal = round3(Math.max(capOwn, ownIssued) + bookings.reduce((n, e) => n + e.qty, 0));
     if (total > maxTotal + EPS) {
-      throw new HttpError(409, `Used quantity is more than the received stock. Maximum is ${maxTotal}.`);
+      throw new HttpError(409, `Used quantity is more than the stock of this style. Maximum is ${maxTotal}.`);
     }
 
-    let left = total;
-    const newIssued = round3(Math.min(left, capOwn));
-    left = round3(left - newIssued);
-    const moves = [];
-    for (const e of bookings) {
-      const target = round3(Math.min(left, e.qty));
-      left = round3(left - target);
-      e.target = target;
-      const delta = round3(target - e.usedQty);
-      if (Math.abs(delta) > EPS) moves.push({ e, delta });
+    // Only the difference moves, so saving the same total again changes nothing.
+    let newIssued = ownIssued;
+    bookings.forEach((e) => { e.target = e.usedQty; });
+    let diff = round3(total - current);
+    if (diff > EPS) {
+      const own = round3(Math.min(diff, Math.max(capOwn - ownIssued, 0)));
+      newIssued = round3(ownIssued + own);
+      diff = round3(diff - own);
+      for (const e of bookings) {
+        const add = round3(Math.min(diff, Math.max(e.qty - e.usedQty, 0)));
+        e.target = round3(e.usedQty + add);
+        diff = round3(diff - add);
+      }
+    } else if (diff < -EPS) {
+      let back = -diff;
+      for (const e of [...bookings].reverse()) {
+        const less = round3(Math.min(back, e.usedQty));
+        e.target = round3(e.usedQty - less);
+        back = round3(back - less);
+      }
+      newIssued = round3(Math.max(ownIssued - back, 0));
     }
+    const moves = bookings
+      .map((e) => ({ e, delta: round3(e.target - e.usedQty) }))
+      .filter((m) => Math.abs(m.delta) > EPS);
 
     const by = whoIs(req.currentUser);
     const applyMove = async (m) => {
@@ -1194,9 +1193,9 @@ module.exports = {
   listStockMaterials,
   listStockByArticle,
   listStockSummary,
-  completeSeason,
-  issueStock,
-  issueTotalStock,
-  useBookedStock,
-  reopenSeason,
+  completeSeason: atomic(completeSeason),
+  issueStock: atomic(issueStock),
+  issueTotalStock: atomic(issueTotalStock),
+  useBookedStock: atomic(useBookedStock),
+  reopenSeason: atomic(reopenSeason),
 };
