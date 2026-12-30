@@ -33,6 +33,7 @@ const { HttpError } = require('../userControllers/userController');
 const { EPS, round3, norm } = require('../DevelopmentControllers/requirements');
 const stock = require('../DevelopmentControllers/stockController');
 const { leftOf } = stock;
+const { locked } = require('../DevelopmentControllers/lock');
 
 const T = (v) => String(v || '').trim();
 const U = (v) => norm(v);
@@ -661,6 +662,9 @@ async function reverseRequisition(req, res, next) {
     ).lean();
     if (!doc) throw new HttpError(409, 'Only requisitions approved after this update can be reversed. Use a stock adjustment for older ones.');
     await stock.undoDeduction(doc.approval.deductions.flatMap((d) => d.sources), { by, requisitionNo: doc.requisitionNo, note: 'Requisition reversed' });
+    // A completed season keeps no bookings, so returned booked stock is released again.
+    const key = { styleNo: doc.styleNo, modelCode: doc.modelCode, season: doc.season };
+    if (await DevelopmentBom.exists({ ...key, seasonCompletedAt: { $ne: null } })) await stock.releaseBookings(key, by);
     res.json({ requisition: toClient(doc) });
   } catch (error) {
     next(error);
@@ -673,7 +677,7 @@ module.exports = {
   listRequisitions,
   getRequisition,
   createRequisition,
-  approveRequisition,
+  approveRequisition: locked(approveRequisition),
   rejectRequisition,
-  reverseRequisition,
+  reverseRequisition: locked(reverseRequisition),
 };

@@ -12,7 +12,8 @@
 
 const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { EPS, norm, round3, keyOf, calcRequired, ensureRowIds } = require('./requirements');
+const { EPS, norm, round3, keyOf, calcRequired, ensureRowIds, requisitionUsage, coveredByRow } = require('./requirements');
+const { locked } = require('./lock');
 
 const TEXT = ['responsible', 'easySampleOrder', 'labDipStatus', 'awb', 'parcelWeight', 'dataSheet', 'remarks'];
 const DATES = ['etd', 'eta', 'atd', 'ata'];
@@ -84,10 +85,18 @@ async function getTracking(req, res, next) {
       })
     );
 
+    const usage = await requisitionUsage({ season });
     const rows = [];
     for (const doc of docs) {
       const bom = doc.toObject();
       const style = styleOf.get(keyOf(bom.styleNo, bom.modelCode, bom.season)) || {};
+      const booked = new Map();
+      const ordered = new Map();
+      bom.rows.forEach((r) => (linesOf.get(r.rowId) || []).forEach(({ line }) => {
+        booked.set(r.rowId, round3((booked.get(r.rowId) || 0) + (line.stockQty || 0)));
+        ordered.set(r.rowId, round3((ordered.get(r.rowId) || 0) + line.qty));
+      }));
+      const fromReq = coveredByRow(bom, style.orderQty, booked, ordered, usage);
       for (const m of bom.rows) {
         const base = {
           rowId: m.rowId,
@@ -131,13 +140,13 @@ async function getTracking(req, res, next) {
           if (line.qty > EPS) {
             const received = round3((po.receipts || []).reduce((n, r) => (r.rowId === m.rowId && !r.voided ? n + r.qty : n), 0));
             const c = cells({ ...shared, ...plain(line.track) }, { owner, po, received, receipt: latestReceipt(po, m.rowId) });
-            let inHouse = c.ata ? 'Inhouse' : '';
+            let inHouse = ''; // only a real receipt makes a material in-house
             if (received > 0) inHouse = received + EPS >= line.qty ? 'Inhouse' : 'Partial';
             rows.push({ ...base, ...c, key: `po|${poId}|${m.rowId}`, kind: 'po', poId, qty: line.qty, received, poNo: po.poNo, poDate: day(po.orderDate), inHouse });
           }
         }
 
-        const remaining = round3(calcRequired(m, style.orderQty) - covered);
+        const remaining = bom.seasonCompletedAt ? 0 : round3(calcRequired(m, style.orderQty) - covered - (fromReq.get(m.rowId) || 0));
         if (!lines.length || remaining > EPS) {
           rows.push({
             ...base,
@@ -148,7 +157,7 @@ async function getTracking(req, res, next) {
             qty: remaining > EPS ? remaining : '',
             poNo: '',
             poDate: '',
-            inHouse: 'PO Pending',
+            inHouse: bom.seasonCompletedAt ? 'Season completed' : fromReq.get(m.rowId) > 0 && !(remaining > EPS) ? 'Stock' : 'PO Pending',
           });
         }
       }
@@ -222,4 +231,4 @@ async function saveTrackingRow(req, res, next) {
   }
 }
 
-module.exports = { listTrackingOptions, getTracking, saveTrackingRow };
+module.exports = { listTrackingOptions, getTracking, saveTrackingRow: locked(saveTrackingRow) };

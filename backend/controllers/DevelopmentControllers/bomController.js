@@ -22,6 +22,7 @@
 const crypto = require('crypto');
 const { DevelopmentStyle, DevelopmentBom } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
+const { locked } = require('./lock');
 const { norm, bomNoOf, fmtList, orderedByRow, adjustedByRow, ensureRowIds, withCalcs, usageOf } = require('./requirements');
 
 const FIELDS = [
@@ -137,6 +138,23 @@ async function saveBom(req, res, next) {
         throw new HttpError(400, `Article code ${code} is used with a different unit or color. Give each one its own article code.`);
       }
     }
+    // Stock is shared by article code across styles, so unit and color must match everywhere.
+    const changed = rows.filter((r) => {
+      const old = oldRows.find((o) => o.rowId === r.rowId);
+      return norm(r.articleCode) && !(old && sameText(old.articleCode, r.articleCode) && sameText(old.unit, r.unit) && sameText(old.materialColorName, r.materialColorName));
+    });
+    if (changed.length) {
+      const exact = (v) => new RegExp(`^\\s*${String(v).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+      const others = await DevelopmentBom.find({ _id: { $ne: doc._id }, 'rows.articleCode': { $in: changed.map((r) => exact(r.articleCode)) } }).lean();
+      for (const r of changed) {
+        for (const b of others) {
+          const clash = b.rows.find((o) => norm(o.articleCode) === norm(r.articleCode) && !(sameText(o.unit, r.unit) && sameText(o.materialColorName, r.materialColorName)));
+          if (clash) {
+            throw new HttpError(400, `Article code ${norm(r.articleCode)} is already used on ${b.styleNo} / ${b.modelCode} / ${b.season} with unit "${clash.unit}" and color "${clash.materialColorName || '-'}".`);
+          }
+        }
+      }
+    }
     doc.rows = rows;
     await doc.save();
     res.json({ bom: toClient(await withCalcs(doc.toObject())) });
@@ -173,4 +191,4 @@ async function deleteBom(req, res, next) {
   }
 }
 
-module.exports = { getBom, saveBom, deleteBom };
+module.exports = { getBom, saveBom: locked(saveBom), deleteBom: locked(deleteBom) };

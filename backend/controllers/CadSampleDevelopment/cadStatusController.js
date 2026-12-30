@@ -1,6 +1,6 @@
 const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
-const { EPS, norm, round3, calcRequired } = require('../DevelopmentControllers/requirements');
+const { EPS, norm, round3, calcRequired, useKey, requisitionUsage } = require('../DevelopmentControllers/requirements');
 
 const CHOICES = {
   tackpackStatus: ['Uploaded', 'New Tackpack Upload'],
@@ -35,15 +35,20 @@ function addVersion(style, tp) {
   log(style, tp.uploadedBy, `Techpack V-${version} uploaded`);
 }
 
-/** Every BOM row must be covered by stock booked on POs, received material, or free stock of the same article. */
+/**
+ * Every BOM row must be covered by this style's own material: booked stock, received material,
+ * stock used by requisitions, or own surplus. Unbooked stock of other styles does not count.
+ */
 async function materialsReady(style) {
   const stock = require('../DevelopmentControllers/stockController');
   const key = { styleNo: norm(style.styleNo), modelCode: norm(style.modelCode), season: norm(style.season) };
   const bom = await DevelopmentBom.findOne(key).lean();
   if (!bom?.rows.length) return false;
+  if (bom.seasonCompletedAt) return Boolean(style.cadWork?.materialReadyAt); // finished season: keep as it is
   const ids = bom.rows.map((r) => r.rowId);
   const pos = await DevelopmentPurchaseOrder.find({ orderType: { $ne: 'Bulk' }, status: 'Active', 'lines.rowId': { $in: ids } }).lean();
 
+  const usage = await requisitionUsage(key);
   const groups = new Map(); // article code (or row) -> totals
   for (const r of bom.rows) {
     const required = calcRequired(r, style.orderQty);
@@ -53,14 +58,16 @@ async function materialsReady(style) {
     g.required += required;
     for (const po of pos) {
       po.lines.filter((l) => l.rowId === r.rowId).forEach((l) => { g.booked += l.stockQty || 0; });
-      (po.receipts || []).filter((x) => !x.voided && x.rowId === r.rowId).forEach((x) => { g.received += x.qty || 0; });
+      const ordered = po.lines.filter((l) => l.rowId === r.rowId).reduce((n, l) => n + l.qty, 0);
+      const got = (po.receipts || []).filter((x) => !x.voided && x.rowId === r.rowId).reduce((n, x) => n + (x.qty || 0), 0);
+      g.received += Math.min(got, ordered); // surplus is counted in ownAvailable
     }
     groups.set(article || r.rowId, g);
   }
   for (const g of groups.values()) {
     const pool = g.article ? await stock.getPool({ ...key, articleCode: g.article }) : null;
-    // max, not sum: the pool already contains what was received for this style.
-    if (round3(g.booked + Math.max(g.received, pool?.available || 0)) + EPS < round3(g.required)) return false;
+    const fromReq = g.article ? usage.get(useKey({ ...key, articleCode: g.article }))?.covered || 0 : 0;
+    if (round3(g.booked + g.received + fromReq + (pool?.ownAvailable || 0)) + EPS < round3(g.required)) return false;
   }
   return true;
 }

@@ -19,7 +19,7 @@
  */
 
 const crypto = require('crypto');
-const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder } = require('../../models/model');
+const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, MaterialRequisition } = require('../../models/model');
 
 const EPS = 0.0005;
 const norm = (v) => String(v || '').trim().toUpperCase();
@@ -53,6 +53,54 @@ async function styleTotals(filter = {}) {
     map.set(k, g);
   }
   return map;
+}
+
+const useKey = (k) => `${keyOf(k.styleNo, k.modelCode, k.season)}|${norm(k.articleCode)}`;
+
+/**
+ * What approved CAD requisitions took without a booking, per style + model + season + article:
+ *   fromPo  = material received against this style's own POs (already counted as ordered)
+ *   covered = free stock (own surplus / opening stock, or other styles) - no need to buy it
+ * Booked stock is not counted here, it is already in the PO line `stockQty`.
+ */
+async function requisitionUsage(filter = {}) {
+  const out = new Map();
+  const list = await MaterialRequisition.find({ ...filter, status: 'Approved' })
+    .select('styleNo modelCode season approval.deductions')
+    .lean();
+  for (const q of list) {
+    for (const d of q.approval?.deductions || []) {
+      const k = useKey({ ...q, articleCode: d.articleCode });
+      const u = out.get(k) || { fromPo: 0, covered: 0 };
+      for (const s of d.sources || []) {
+        if (s.bucket) continue;
+        if (s.external) u.covered = round3(u.covered + s.qty);
+        else {
+          const fromFree = Number(s.fromFree) || 0; // older approvals have no split: all from PO material
+          u.covered = round3(u.covered + fromFree);
+          u.fromPo = round3(u.fromPo + s.qty - fromFree);
+        }
+      }
+      out.set(k, u);
+    }
+  }
+  return out;
+}
+
+/** rowId -> qty of this BOM covered by requisitions (shared once between rows of the same article). */
+function coveredByRow(bom, orderQty, booked, ordered, usage) {
+  const left = new Map();
+  const out = new Map();
+  for (const r of bom.rows) {
+    if (!norm(r.articleCode)) continue;
+    const k = useKey({ ...bom, articleCode: r.articleCode });
+    if (!left.has(k)) left.set(k, usage.get(k)?.covered || 0);
+    const room = Math.max(calcRequired(r, orderQty) - (booked.get(r.rowId) || 0) - (ordered.get(r.rowId) || 0), 0);
+    const take = round3(Math.min(room, left.get(k)));
+    left.set(k, round3(left.get(k) - take));
+    out.set(r.rowId, take);
+  }
+  return out;
 }
 
 /** rowId -> total qty on active Development POs. */
@@ -244,10 +292,11 @@ async function withCalcs(bom) {
   const orderQty = totals.get(keyOf(key.styleNo, key.modelCode, key.season))?.orderQty || 0;
   const rowIds = bom.rows.map((r) => r.rowId);
   const [ordered, breakdown, adjusted] = await Promise.all([orderedByRow(rowIds), poBreakdownByRow(rowIds), adjustedByRow(rowIds)]);
+  const fromReq = coveredByRow(bom, orderQty, adjusted, ordered, await requisitionUsage({ styleNo: key.styleNo }));
   const rows = bom.rows.map((r) => {
     const requiredQty = calcRequired(r, orderQty);
     const stockQty = adjusted.get(r.rowId) || 0;
-    const needQty = calcNeed(requiredQty, stockQty);
+    const needQty = round3(Math.max(calcNeed(requiredQty, stockQty) - (fromReq.get(r.rowId) || 0), 0));
     const orderedQty = ordered.get(r.rowId) || 0;
     return { ...r, stockQty, requiredQty, needQty, orderedQty, remainingQty: round3(needQty - orderedQty), pos: breakdown.get(r.rowId) || [] };
   });
@@ -270,6 +319,9 @@ module.exports = {
   poLinesByRow,
   poBreakdownByRow,
   usageOf,
+  useKey,
+  requisitionUsage,
+  coveredByRow,
   ensureRowIds,
   withCalcs,
   fixDuplicateRowIds,

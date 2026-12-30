@@ -25,11 +25,14 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
-const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, MaterialRequisition, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
+const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
-const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow, adjustedByRow, poLinesByRow } = require('./requirements');
+const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow, adjustedByRow, poLinesByRow, requisitionUsage, coveredByRow } = require('./requirements');
+const { locked } = require('./lock');
 const stock = require('./stockController');
 
+// false: a completed season has nothing left to order. Set true to allow new POs for it.
+const ALLOW_PO_FOR_COMPLETED_SEASON = false;
 const MIN_QTY = 0.001; // PO line qty has a minimum of 0.001 in the schema
 const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const toClient = ({ _id, ...rest }) => ({ id: String(_id), ...rest });
@@ -58,20 +61,14 @@ async function loadGroups(customer, supplier, season = '') {
     poLinesByRow(rowIds),
   ]);
 
-  // Stock a style took from elsewhere by requisition no longer has to be bought.
-  const covered = new Map();
-  for (const q of await MaterialRequisition.find({ status: 'Approved', styleNo: { $in: styleNos } }).lean()) {
-    for (const d of q.approval?.deductions || []) {
-      const k = stock.poolKeyOf({ ...q, articleCode: d.articleCode });
-      const n = (d.sources || []).filter((s) => s.external).reduce((a, s) => a + s.qty, 0);
-      covered.set(k, round3((covered.get(k) || 0) + n));
-    }
-  }
+  const usage = await requisitionUsage({ styleNo: { $in: styleNos } });
 
   const groups = [];
   for (const b of boms) {
     const orderQty = totals.get(keyOf(b.styleNo, b.modelCode, b.season)).orderQty;
     const bomNo = b.bomNo || bomNoOf(b.styleNo, b.modelCode, b.season);
+    const reqCovered = coveredByRow(b, orderQty, adjusted, ordered, usage);
+    const closed = !ALLOW_PO_FOR_COMPLETED_SEASON && Boolean(b.seasonCompletedAt);
     const rowOut = (r) => {
       const requiredQty = calcRequired(r, orderQty);
       const stockQty = adjusted.get(r.rowId) || 0;
@@ -81,9 +78,7 @@ async function loadGroups(customer, supplier, season = '') {
       const receivedQty = round3(previousPos.reduce((n, p) => n + p.receivedQty, 0));
       const remainingToReceiveQty = round3(previousPos.reduce((n, p) => n + p.remainingQty, 0));
       const pool = pools.get(stock.poolKeyOf({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season, articleCode: r.articleCode }));
-      const ck = stock.poolKeyOf({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season, articleCode: r.articleCode });
-      const fromReq = round3(Math.min(Math.max(needQty - orderedQty, 0), covered.get(ck) || 0));
-      if (fromReq > 0) covered.set(ck, round3(covered.get(ck) - fromReq));
+      const fromReq = reqCovered.get(r.rowId) || 0;
       return {
         rowId: r.rowId,
         category: r.category,
@@ -103,12 +98,12 @@ async function loadGroups(customer, supplier, season = '') {
         unitPrice: Number(r.unitPrice) || 0, // price comes from the BOM, never from the PO page
         requiredQty,
         stockQty, // already adjusted against active POs
-        needQty: round3(needQty - fromReq),
+        needQty: closed ? orderedQty : round3(Math.max(needQty - fromReq, 0)),
         orderedQty,
         receivedQty,
         remainingToReceiveQty,
         previousPos,
-        remainingQty: round3(needQty - fromReq - orderedQty),
+        remainingQty: closed ? 0 : round3(needQty - fromReq - orderedQty),
         pool: pool ? stock.summary(pool) : null,
       };
     };
@@ -122,7 +117,7 @@ async function loadGroups(customer, supplier, season = '') {
 }
 
 /** rowId -> { bom, row, requiredQty, orderedQty, adjustedQty } (used when a saved PO line is edited). */
-async function loadRowInfo(rowIds) {
+async function loadRowInfo(rowIds, line) {
   const ids = [...new Set(rowIds.filter(Boolean))];
   const out = new Map();
   if (!ids.length) return out;
@@ -131,9 +126,12 @@ async function loadRowInfo(rowIds) {
   for (const b of boms) {
     const totals = await styleTotals({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season });
     const orderQty = totals.get(keyOf(b.styleNo, b.modelCode, b.season))?.orderQty || 0;
+    // Requisition cover of the row, ignoring the line being edited.
+    const without = (map, n) => new Map(map).set(line?.rowId, round3((map.get(line?.rowId) || 0) - (n || 0)));
+    const covered = coveredByRow(b, orderQty, without(adjusted, line?.stockQty), without(ordered, line?.qty), await requisitionUsage({ styleNo: b.styleNo }));
     for (const r of b.rows) {
       if (ids.includes(r.rowId)) {
-        out.set(r.rowId, { bom: b, row: r, requiredQty: calcRequired(r, orderQty), orderedQty: ordered.get(r.rowId) || 0, adjustedQty: adjusted.get(r.rowId) || 0 });
+        out.set(r.rowId, { bom: b, row: r, requiredQty: calcRequired(r, orderQty), orderedQty: ordered.get(r.rowId) || 0, adjustedQty: adjusted.get(r.rowId) || 0, coveredQty: covered.get(r.rowId) || 0, completed: Boolean(b.seasonCompletedAt) });
       }
     }
   }
@@ -450,15 +448,16 @@ async function updatePoLine(req, res, next) {
     if (req.body.totalQty !== undefined) {
       const total = round3(Number(req.body.totalQty));
       if (!(total > 0)) throw new HttpError(400, 'Quantity must be greater than 0.');
-      const info = (await loadRowInfo([rowId])).get(rowId);
+      const info = (await loadRowInfo([rowId], line)).get(rowId);
       if (!info) throw new HttpError(404, 'The BOM row of this material no longer exists.');
 
       const S = round3(line.stockQty || 0);
       const Q = round3(line.qty);
       const D = round3(S + Q);
       // The most this line may cover = requirement not taken by the other lines of this BOM row.
-      const maxTotal = round3(info.requiredQty - (info.adjustedQty - S) - (info.orderedQty - Q));
-      if (total > maxTotal + EPS) {
+      const maxTotal = round3(info.requiredQty - info.coveredQty - (info.adjustedQty - S) - (info.orderedQty - Q));
+      if (total > D + EPS && info.completed && !ALLOW_PO_FOR_COMPLETED_SEASON) throw new HttpError(409, 'This season is completed, so the quantity cannot be increased.');
+      if (total > D + EPS && total > maxTotal + EPS) { // reducing is always allowed
         throw new HttpError(400, `${line.styleNo} / ${line.materialName}: total ${total} is more than the BOM still allows (${maxTotal}).`);
       }
 
@@ -594,4 +593,7 @@ async function deletePo(req, res, next) {
   }
 }
 
-module.exports = { listCustomers, listSuppliers, listSeasons, listMaterials, listPos, createPo, updatePoLine, cancelPo, deletePo };
+module.exports = {
+  listCustomers, listSuppliers, listSeasons, listMaterials, listPos,
+  createPo: locked(createPo), updatePoLine: locked(updatePoLine), cancelPo: locked(cancelPo), deletePo: locked(deletePo),
+};

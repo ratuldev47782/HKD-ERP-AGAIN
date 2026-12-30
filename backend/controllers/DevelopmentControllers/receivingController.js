@@ -23,6 +23,10 @@ const { DevelopmentPurchaseOrder, DevelopmentMaterialStock } = require('../../mo
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('./requirements');
 const stock = require('./stockController');
+const { locked } = require('./lock');
+
+const recent = new Map(); // same receiving form sent twice -> time of the first save
+const REPEAT_MS = 15000;
 
 const LAB_DIP_STATUSES = ['Validated', 'Not Validated', 'N/A', 'Pending'];
 
@@ -186,6 +190,10 @@ async function createReceipts(req, res, next) {
     if (!lines.length) throw new HttpError(400, 'Enter a received quantity for at least one material.');
 
     const invKey = supplierInvoiceNo.trim().toUpperCase();
+    const signature = JSON.stringify([String(po._id), invKey, lines.map((l) => [l.rowId, Number(l.qty)]).sort()]);
+    if (Date.now() - (recent.get(signature) || 0) < REPEAT_MS) {
+      throw new HttpError(409, 'This entry was just saved. Check the list before saving it again.');
+    }
     const batchId = crypto.randomUUID();
     const now = new Date();
     const by = whoIs(req.currentUser); // never trusted from the browser
@@ -240,6 +248,7 @@ async function createReceipts(req, res, next) {
       });
     }
     await po.save();
+    recent.set(signature, Date.now());
     await stock.syncStockFromReceipts();
     res.status(201).json({ ok: true, count: lines.length, batchId });
   } catch (error) {
@@ -314,4 +323,7 @@ async function voidReceipt(req, res, next) {
   }
 }
 
-module.exports = { listReceivablePos, listReceipts, createReceipts, updateReceipt, voidReceipt, receivedMap, EPS };
+module.exports = {
+  listReceivablePos, listReceipts, receivedMap, EPS,
+  createReceipts: locked(createReceipts), updateReceipt: locked(updateReceipt), voidReceipt: locked(voidReceipt),
+};
