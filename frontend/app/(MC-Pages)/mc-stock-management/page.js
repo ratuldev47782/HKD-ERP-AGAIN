@@ -14,6 +14,7 @@ const td = 'px-2 py-1.5';
 const num = 'text-right tabular-nums';
 
 const fmt = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
+const round3 = (n) => Math.round(n * 1000) / 1000;
 const unitLabel = (unit) => {
   const u = String(unit || '').trim().toLowerCase();
   if (['yard', 'yards', 'yd', 'yds'].includes(u)) return 'Yds';
@@ -41,12 +42,15 @@ function toLines(rows) {
     }
     const received = Number(r.receivedQty || 0);
     const ownUsed = Number(r.issuedQty || 0);
-    const used = Math.round((ownUsed + Number(r.bookedUsedQty || 0) + Number(r.poolUsedQty || 0)) * 1000) / 1000;
+    const used = round3(ownUsed + Number(r.bookedUsedQty || 0) + Number(r.poolUsedQty || 0));
     const usedByOthers = Number(r.usedByOthersQty || 0);
     const free = Number(r.availableQty || 0);
     // Received but not used and not free: reserved for a PO.
-    const kept = Math.max(Math.round((received - used - usedByOthers - free) * 1000) / 1000, 0);
-    map.set(key, { ...r, key, items: r.item ? [r.item] : [], bomRows: [bomRow], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, usedByOthers, ownUsed, free, kept });
+    const kept = Math.max(round3(received - used - usedByOthers - free), 0);
+    // What this style can still use, and the highest total that can be entered as used.
+    const canUse = Math.max(round3(received - used - usedByOthers), 0);
+    const maxUsed = Math.max(round3(received - usedByOthers), 0);
+    map.set(key, { ...r, key, items: r.item ? [r.item] : [], bomRows: [bomRow], reservedBy: [...(r.reservedBy || [])], received, ownReceived: Number(r.ownReceivedQty || 0), poolQty: Number(r.poolQty || 0), used, usedByOthers, ownUsed, free, kept, canUse, maxUsed });
   }
   // One line per PO. Own stock and free pool stay split inside the line.
   return [...map.values()].map((l) => {
@@ -56,8 +60,8 @@ function toLines(rows) {
       const usedQty = Number(p.usedQty || 0);
       if (!(qty > 0) && !(usedQty > 0)) continue;
       const m = poMap.get(p.poNo) || { poNo: p.poNo, qty: 0, usedQty: 0, parts: [] };
-      m.qty = Math.round((m.qty + qty) * 1000) / 1000;
-      m.usedQty = Math.round((m.usedQty + usedQty) * 1000) / 1000;
+      m.qty = round3(m.qty + qty);
+      m.usedQty = round3(m.usedQty + usedQty);
       m.parts.push({ qty, usedQty, from: p.pool ? 'free pool' : 'own' });
       poMap.set(p.poNo, m);
     }
@@ -150,12 +154,12 @@ function StockPage({ user }) {
     }
     return [...map.values()];
   }, [lines, search, season]);
-  const COLS = 13;
+  const COLS = 14;
 
   return (
     <div className="text-zinc-900">
       <h2 className="text-lg font-semibold">MC Stock (Bulk)</h2>
-      <p className="mt-1 text-xs text-zinc-500">Received = Used + Used by other styles + Reserved for PO + Avail. Reserved for PO = stock kept for a PO. You can still issue it.</p>
+      <p className="mt-1 text-xs text-zinc-500">Can use now = Reserved for PO + Avail = Received − Used − Used by other styles.</p>
 
       <div className="my-3 flex flex-wrap gap-2">
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search style, model or article code" aria-label="Search" className={`${input} w-full sm:w-64`} />
@@ -171,7 +175,7 @@ function StockPage({ user }) {
       ) : null}
 
       <div className="overflow-x-auto rounded-md border border-zinc-300 bg-white">
-        <table className="w-full min-w-[1300px] text-left text-xs">
+        <table className="w-full min-w-[1400px] text-left text-xs">
           <thead className="border-b border-zinc-300 bg-zinc-50 text-zinc-500">
             <tr>
               <th className={th}>Category</th>
@@ -185,6 +189,7 @@ function StockPage({ user }) {
               <th className={`${th} text-right`}>Received</th>
               <th className={`${th} text-right`}>Used</th>
               <th className={`${th} text-right`}>Reserved for PO</th>
+              <th className={`${th} text-right`}>Can use now</th>
               <th className={`${th} bg-teal-50 text-right text-teal-900`}>Avail</th>
               <th className={th}><span className="sr-only">Actions</span></th>
             </tr>
@@ -268,6 +273,7 @@ function StockPage({ user }) {
                             </div>
                           ) : null}
                         </td>
+                        <td className={`${td} ${num} font-semibold`}>{fmt(l.canUse)} {unitLabel(l.unit)}</td>
                         <td className={`${td} ${num} bg-teal-50 font-semibold ${l.free > 0 ? 'text-teal-800' : 'text-zinc-500'}`}>{fmt(l.free)} {unitLabel(l.unit)}</td>
                         <td className={`${td} text-right`}>
                           <button type="button" onClick={() => setOpen(open === l.key ? null : l.key)} aria-expanded={open === l.key} className={btn}>
@@ -282,7 +288,8 @@ function StockPage({ user }) {
                               {l.received > 0 ? (
                                 <form key={l.used} onSubmit={(e) => saveUsed(e, l)} className="flex items-center gap-1.5">
                                   <label htmlFor={`used-${l.key}`}>Used in production (total)</label>
-                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} step="any" required defaultValue={l.used} className={`${input} w-24 text-right`} />
+                                  <input id={`used-${l.key}`} name="qty" type="number" min={0} max={l.maxUsed} step="any" required defaultValue={l.used} className={`${input} w-24 text-right`} />
+                                  <span className="text-zinc-500">max {fmt(l.maxUsed)} {unitLabel(l.unit)} ({fmt(l.canUse)} more)</span>
                                   <button type="submit" disabled={busy} className={btn}>Save</button>
                                 </form>
                               ) : (

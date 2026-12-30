@@ -520,11 +520,11 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
   const wantQty = round3(want);
   if (!(wantQty > EPS)) return { qty: 0, sources: [] };
 
-  const completed = await completedSet([k]);
-
   const q = DevelopmentMaterialStock.find({ articleCode: k.articleCode, styleNo: { $exists: true, $ne: '' } }).select('-ledger');
   if (session) q.session(session);
   const docs = await q.lean();
+  // Ask about every style that holds this article, not only the requesting one.
+  const completed = await completedSet([...docs, k], { session });
 
   const ownDoc = docs.find((d) => styleKeyOf(d) === styleKeyOf(k)) || null;
   const candidates = [];
