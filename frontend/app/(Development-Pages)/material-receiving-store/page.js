@@ -173,6 +173,16 @@ function Receiving({ user }) {
   };
 
 
+  const voidEntry = async (r) => {
+    if (!window.confirm(`Void ${r.poNo} · ${r.materialName}?`)) return;
+    try {
+      await send(`/receiving/${r.poId}/${r.receiptId}`, 'DELETE', {});
+      await reload();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  };
+
   const shown = useMemo(() => {
     const t = histQuery.trim().toLowerCase();
     return sortByStyle(
@@ -352,6 +362,7 @@ function Receiving({ user }) {
                             <button type="button" onClick={() => setEditing({ poId: r.poId, receiptId: r.receiptId, supplierInvoiceNo: r.supplierInvoiceNo, inDate: toInput(r.inDate), qty: String(r.qty), label: `${r.poNo} · ${r.materialName}` })} className={`${btnIcon} border-zinc-300 text-zinc-700`} aria-label={`Edit entry ${r.materialName}`}>
                               <Pencil className="h-3 w-3" aria-hidden="true" />
                             </button>
+                            <button type="button" onClick={() => voidEntry(r)} className={`${btnIcon} border-red-300 text-red-700`} aria-label="Void entry"><X className="h-3 w-3" aria-hidden="true" /></button>
                           </div>
                         )}
                       </td>

@@ -239,10 +239,10 @@ function StockManagement({ user }) {
     setCompleting(true);
     setMessage(null);
     try {
-      const d = await call('/stock/complete-season', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(selected),
+      const send = (force) => call('/stock/complete-season', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...selected, force }) });
+      const d = await send(false).catch((e) => {
+        if (e.message.includes('still to receive') && window.confirm(`${e.message} Complete anyway?`)) return send(true);
+        throw e;
       });
       setMessage({
         type: 'ok',
@@ -257,6 +257,28 @@ function StockManagement({ user }) {
     }
   };
 
+  const postJson = (url, body) => call(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const act = async (fn) => {
+    try {
+      await fn();
+      await loadRecords(filters);
+      if (selected) await loadMaterials(selected, { keepMessage: true });
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  };
+  const adjustStock = (m) => {
+    const qty = Number(window.prompt(`${m.articleCode}: quantity to add (+) or remove (-)`));
+    const reason = qty && window.prompt('Reason (e.g. Opening stock, Damaged)');
+    if (reason) act(() => postJson('/stock/adjust', { ...selected, articleCode: m.articleCode, qty, reason }));
+  };
+  const reopenSeason = () => act(() => postJson('/stock/reopen-season', selected));
+  const reverseReq = () => window.confirm('Return this stock?') && act(async () => {
+    await postJson(`/requisitions/${reqDetail.id}/reverse`, {});
+    await loadRequisitions();
+    await refreshRequisition(reqDetail.id);
+  });
+
   const setF = (k) => (e) => setFilters((f) => ({ ...f, [k]: e.target.value }));
 
   const articleDisplayRows = useMemo(() => {
@@ -440,6 +462,7 @@ function StockManagement({ user }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className={`rounded-md border px-1.5 py-0.5 text-xs ${reqStatusCls(reqDetail.status)}`}>{reqDetail.status}</span>
+                  {reqDetail.status === 'Approved' ? <button type="button" onClick={reverseReq} className={btnSmall}>Reverse</button> : null}
                   <button type="button" onClick={() => { setReqDetail(null); setRejectOpen(false); setRejectReason(''); }} aria-label="Close requisition" className={`rounded-md p-1.5 text-zinc-500 hover:bg-zinc-50 ${focus}`}>
                     <X className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -656,7 +679,7 @@ function StockManagement({ user }) {
             </div>
             <div className="flex items-center gap-2">
               {detail?.completed ? (
-                <span className="rounded-md border border-zinc-300 px-1.5 py-0.5 text-xs text-zinc-600">Completed</span>
+                <><span className="rounded-md border border-zinc-300 px-1.5 py-0.5 text-xs text-zinc-600">Completed</span><button type="button" onClick={reopenSeason} className={btnSmall}>Reopen</button></>
               ) : (
                 <button type="button" onClick={completeSeason} disabled={!detail || completing} className={btnPrimary}>
                   <span className="inline-flex items-center gap-2">
@@ -697,7 +720,10 @@ function StockManagement({ user }) {
                       <tr className="hover:bg-zinc-50">
                         <td className={`${td} text-zinc-600`}>{m.category}</td>
                         <td className={`${td} font-medium`}>{m.materialName}</td>
-                        <td className={td}>{m.articleCode || '—'}</td>
+                        <td className={td}>
+                          {m.articleCode || '—'}
+                          {m.articleCode ? <button type="button" onClick={() => adjustStock(m)} className={`${btnSmall} ml-2`}>On hand {fmtQty(m.onHandQty)} · Adjust</button> : null}
+                        </td>
                         <td className={td}>{m.unit}</td>
                         <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.receivedQty) : '—'}</td>
                         <td className={`${td} text-right`}>{m.articleCode ? fmtQty(m.reservedQty) : '—'}</td>

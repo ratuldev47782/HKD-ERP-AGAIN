@@ -122,11 +122,21 @@ async function saveBom(req, res, next) {
       if (!next) {
         throw new HttpError(409, `"${old.materialName}" is on a purchase order and cannot be deleted. Cancel the PO first.`);
       }
-      if (!sameText(next.supplier, old.supplier) || !sameText(next.unit, old.unit)) {
-        throw new HttpError(409, `"${old.materialName}" is on a purchase order, so its supplier and unit cannot be changed.`);
+      if (!sameText(next.supplier, old.supplier) || !sameText(next.unit, old.unit) || !sameText(next.articleCode, old.articleCode)) {
+        throw new HttpError(409, `"${old.materialName}" is on a purchase order, so its supplier, unit and article code cannot be changed.`);
       }
     }
 
+    const firstOf = new Map();
+    for (const r of rows) {
+      const code = norm(r.articleCode);
+      if (!code) continue;
+      const f = firstOf.get(code);
+      if (!f) firstOf.set(code, r);
+      else if (!sameText(f.unit, r.unit) || !sameText(f.materialColorName, r.materialColorName)) {
+        throw new HttpError(400, `Article code ${code} is used with a different unit or color. Give each one its own article code.`);
+      }
+    }
     doc.rows = rows;
     await doc.save();
     res.json({ bom: toClient(await withCalcs(doc.toObject())) });

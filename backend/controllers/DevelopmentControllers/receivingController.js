@@ -19,7 +19,7 @@
  */
 
 const crypto = require('crypto');
-const { DevelopmentPurchaseOrder } = require('../../models/model');
+const { DevelopmentPurchaseOrder, DevelopmentMaterialStock } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, round3 } = require('./requirements');
 const stock = require('./stockController');
@@ -71,7 +71,6 @@ async function listReceivablePos(req, res, next) {
     const pos = await DevelopmentPurchaseOrder.find({ orderType: { $ne: 'Bulk' }, status: 'Active' })
       .select('poNo customer supplier orderDate lines.rowId lines.styleNo lines.modelCode lines.season lines.articleCode lines.materialName lines.unit lines.qty receipts')
       .sort({ createdAt: -1 })
-      .limit(300)
       .lean();
     res.json({
       pos: pos.filter((po) => po.lines.some((l) => l.qty > 0)).map((po) => {
@@ -249,6 +248,15 @@ async function createReceipts(req, res, next) {
   }
 }
 
+/** Received stock that is already booked or used cannot be taken back. */
+async function assertCanRemove(r, qty) {
+  if (!(qty > 0) || !r.articleCode) return;
+  await stock.syncStockFromReceipts();
+  const doc = await DevelopmentMaterialStock.findOne({ styleNo: r.styleNo, modelCode: r.modelCode, season: r.season, articleCode: r.articleCode.trim().toUpperCase() }).select('-ledger').lean();
+  const left = Math.max(doc ? stock.leftOf(doc) : 0, 0);
+  if (qty > left + EPS) throw new HttpError(409, `Only ${round3(left)} of article ${r.articleCode} is still unused. The rest is booked or used.`);
+}
+
 /** PATCH /receiving/:poId/:receiptId   body: { supplierInvoiceNo?, inDate?, qty?, awb?, labDipStatus? } */
 async function updateReceipt(req, res, next) {
   try {
@@ -263,7 +271,11 @@ async function updateReceipt(req, res, next) {
       r.supplierInvoiceNo = inv;
     }
     if (req.body.inDate !== undefined) r.inDate = r.ata || readDate(req.body.inDate, 'In date');
-    if (req.body.qty !== undefined) r.qty = validQty(req.body.qty);
+    if (req.body.qty !== undefined) {
+      const qty = validQty(req.body.qty);
+      await assertCanRemove(r, round3(r.qty - qty));
+      r.qty = qty;
+    }
     if (req.body.awb !== undefined) r.awb = String(req.body.awb || '').trim().slice(0, 120);
     if (req.body.labDipStatus !== undefined) r.labDipStatus = readLabDip(req.body.labDipStatus);
 
@@ -280,10 +292,26 @@ async function updateReceipt(req, res, next) {
   }
 }
 
-/** DELETE /receiving/:poId/:receiptId — voiding receipts is disabled. */
+/** DELETE /receiving/:poId/:receiptId   body: { reason? } — allowed only while the qty is unused. */
 async function voidReceipt(req, res, next) {
-  return next(new HttpError(403, 'Voiding a received material receipt is not allowed.'));
+  try {
+    const po = await findDevPo(req.params.poId);
+    const r = po.receipts.find((x) => x.receiptId === req.params.receiptId);
+    if (!r) throw new HttpError(404, 'Receiving entry not found.');
+    if (r.voided) throw new HttpError(409, 'This entry is already voided.');
+    await assertCanRemove(r, r.qty);
+    const by = whoIs(req.currentUser);
+    r.voided = true;
+    r.voidedAt = new Date();
+    r.voidedBy = by;
+    r.voidReason = String(req.body?.reason || '').trim().slice(0, 200);
+    r.history.push({ at: r.voidedAt, by: by.username, action: 'Voided', qty: r.qty, supplierInvoiceNo: r.supplierInvoiceNo, inDate: r.inDate });
+    await po.save();
+    await stock.syncStockFromReceipts();
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
 }
-
 
 module.exports = { listReceivablePos, listReceipts, createReceipts, updateReceipt, voidReceipt, receivedMap, EPS };

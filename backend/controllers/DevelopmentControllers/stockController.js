@@ -42,7 +42,7 @@ const styleKeyOf = (k) => `${norm(k.styleNo)}|${norm(k.modelCode)}|${norm(k.seas
 const poolKeyOf = (k) => `${styleKeyOf(k)}|${norm(k.articleCode)}`;
 
 // Received - reserved (own) - reserved (free pool) - deducted by approved CAD requisitions.
-const leftOf = (d) => round3((d.receivedQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.requisitionUsedQty || 0));
+const leftOf = (d) => round3((d.receivedQty || 0) + (d.adjustQty || 0) - (d.reservedQty || 0) - (d.releasedUsedQty || 0) - (d.requisitionUsedQty || 0));
 
 /**
  * Active Development PO ordered qty and valid (not voided) received qty per pool key
@@ -172,6 +172,74 @@ async function syncStockFromReceipts() {
   return totals;
 }
 
+/* ---------- stock booked on a style's own POs, used by its CAD requisitions ---------- */
+
+const fieldOf = (bucket) => (bucket === 'Own' ? 'reservedQty' : 'releasedUsedQty');
+
+/** Booked and not yet used, for every "STYLE|MODEL|SEASON|ARTICLE" key. */
+async function bookedSources(keys, session = null) {
+  const wanted = new Set(keys.map(poolKeyOf));
+  const out = new Map();
+  if (!wanted.size) return out;
+  const q = DevelopmentPurchaseOrder.find({ orderType: { $ne: 'Bulk' }, status: 'Active', 'lines.styleNo': { $in: keys.map((k) => norm(k.styleNo)) } })
+    .select('lines').sort({ createdAt: 1 });
+  if (session) q.session(session);
+  for (const po of await q.lean()) {
+    for (const l of po.lines || []) {
+      const key = poolKeyOf(l);
+      if (!wanted.has(key)) continue;
+      for (const s of l.stockSources || []) {
+        const free = round3(s.qty - (s.usedQty || 0));
+        if (free <= EPS) continue;
+        if (!out.has(key)) out.set(key, []);
+        out.get(key).push({ poId: po._id, rowId: l.rowId, stockId: s.stockId, bucket: s.bucket, used: s.usedQty || 0, free });
+      }
+    }
+  }
+  return out;
+}
+
+const sourceUpdate = (s, inc, session) => ({
+  arrayFilters: [{ 'l.rowId': s.rowId }, { 's.stockId': s.stockId, 's.bucket': s.bucket }],
+  ...(session ? { session } : {}),
+});
+const USED = 'lines.$[l].stockSources.$[s].usedQty';
+
+/** Turns booked stock into used stock. Returns false when it changed meanwhile. */
+async function useBooked(s, take, ctx, session) {
+  const po = await DevelopmentPurchaseOrder.updateOne(
+    { _id: s.poId, status: 'Active', lines: { $elemMatch: { rowId: s.rowId, stockSources: { $elemMatch: { stockId: s.stockId, bucket: s.bucket, usedQty: s.used || { $in: [0, null] } } } } } },
+    { $inc: { [USED]: take } },
+    sourceUpdate(s, take, session)
+  );
+  if (!po.modifiedCount) return false;
+  const field = fieldOf(s.bucket);
+  const doc = await DevelopmentMaterialStock.findOneAndUpdate(
+    { _id: s.stockId, [field]: { $gte: round3(take - EPS) } },
+    { $inc: { [field]: -take, requisitionUsedQty: take }, $push: { ledger: ledgerEntry('Requisition', s.bucket, take, ctx) } },
+    { new: true, ...(session ? { session } : {}) }
+  ).lean();
+  if (doc) return true;
+  await DevelopmentPurchaseOrder.updateOne({ _id: s.poId }, { $inc: { [USED]: -take } }, sourceUpdate(s, -take, session));
+  return false;
+}
+
+/** Reverses the deductions of a failed approval. */
+async function undoDeduction(sources, ctx, session = null) {
+  for (const s of [...sources].reverse()) {
+    const inc = { requisitionUsedQty: -s.qty };
+    if (s.bucket) {
+      inc[fieldOf(s.bucket)] = s.qty;
+      await DevelopmentPurchaseOrder.updateOne({ _id: s.poId }, { $inc: { [USED]: -s.qty } }, sourceUpdate(s, -s.qty, session));
+    }
+    await DevelopmentMaterialStock.updateOne(
+      { _id: s.stockId },
+      { $inc: inc, $push: { ledger: ledgerEntry('Requisition', s.bucket || '', -s.qty, { ...ctx, note: ctx.note || 'Rollback: approval failed' }) } },
+      session ? { session } : {}
+    );
+  }
+}
+
 /* ---------- pool calculation ---------- */
 
 /** Set of "STYLE|MODEL|SEASON" whose season is completed. */
@@ -212,7 +280,7 @@ function buildPool(k, docs, completed, poTotals, { forRequisition = false } = {}
   const own = ownCompleted ? null : ownDoc;
 
   const released = docs
-    .filter((d) => norm(d.articleCode) === key.articleCode && completed.has(styleKeyOf(d)) && (d.receivedQty || 0) > 0)
+    .filter((d) => norm(d.articleCode) === key.articleCode && completed.has(styleKeyOf(d)) && (d.receivedQty || 0) + (d.adjustQty || 0) > 0)
     .sort((a, b) => (seasonRank(a.season) ?? 0) - (seasonRank(b.season) ?? 0) || styleKeyOf(a).localeCompare(styleKeyOf(b)))
     .map((d) => ({ doc: d, left: Math.max(leftOf(d), 0) }));
 
@@ -223,7 +291,7 @@ function buildPool(k, docs, completed, poTotals, { forRequisition = false } = {}
   const releasedAvailable = round3(released.reduce((n, r) => n + Math.max(r.left, 0), 0));
   const available = round3(ownAvailable + releasedAvailable);
   const poolTotal = round3(
-    (own ? own.receivedQty || 0 : 0) + released.reduce((n, r) => n + (r.doc.receivedQty || 0), 0)
+    (own ? (own.receivedQty || 0) + (own.adjustQty || 0) : 0) + released.reduce((n, r) => n + (r.doc.receivedQty || 0) + (r.doc.adjustQty || 0), 0)
   );
   return {
     articleCode: key.articleCode,
@@ -269,12 +337,16 @@ async function poolsFor(keys, options) {
     : [];
   const completed = await completedSet([...list, ...docs]);
   const poTotals = await activePoTotals();
+  const booked = options?.forRequisition ? await bookedSources(list) : new Map();
   const out = new Map();
   for (const k of list) {
     const id = poolKeyOf(k);
     if (out.has(id)) continue;
     const articleDocs = docs.filter((d) => norm(d.articleCode) === k.articleCode);
-    out.set(id, buildPool(k, articleDocs, completed, poTotals, options));
+    const pool = buildPool(k, articleDocs, completed, poTotals, options);
+    const mine = round3((booked.get(id) || []).reduce((n, x) => n + x.free, 0));
+    pool.available = round3(pool.available + mine);
+    out.set(id, pool);
   }
   return out;
 }
@@ -300,7 +372,7 @@ async function tryReserve(id, bucket, take, ctx) {
         $subtract: [
           {
             $subtract: [
-              { $ifNull: ['$receivedQty', 0] },
+              { $add: [{ $ifNull: ['$receivedQty', 0] }, { $ifNull: ['$adjustQty', 0] }] },
               { $ifNull: ['$reservedQty', 0] },
             ],
           },
@@ -432,6 +504,15 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
 
   let left = wantQty;
   const sources = [];
+  // 1. stock already booked for this style record, 2. free stock
+  const mine = (await bookedSources([k], session)).get(poolKeyOf(k)) || [];
+  for (const b of mine) {
+    if (left <= EPS) break;
+    const take = round3(Math.min(left, b.free));
+    if (!(await useBooked(b, take, { ...ctx, ...k }, session))) continue;
+    left = round3(left - take);
+    sources.push({ stockId: b.stockId, qty: take, bucket: b.bucket, poId: b.poId, rowId: b.rowId });
+  }
   for (const c of candidates) {
     while (left > EPS && c.capacity > EPS) {
       const take = round3(Math.min(left, c.capacity));
@@ -442,7 +523,7 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
           $gte: [
             {
               $subtract: [
-                { $ifNull: ['$receivedQty', 0] },
+                { $add: [{ $ifNull: ['$receivedQty', 0] }, { $ifNull: ['$adjustQty', 0] }] },
                 {
                   $add: [
                     { $ifNull: ['$reservedQty', 0] },
@@ -466,26 +547,16 @@ async function deductRequisitionPool(key, want, ctx, { session = null } = {}) {
       if (!updated) break;
       left = round3(left - take);
       c.capacity = round3(c.capacity - take);
-      const same = sources.find((s) => s.stockId === String(c.doc._id));
+      const same = sources.find((s) => !s.bucket && s.stockId === String(c.doc._id));
       if (same) same.qty = round3(same.qty + take);
-      else sources.push({ stockId: String(c.doc._id), qty: take });
+      else sources.push({ stockId: String(c.doc._id), qty: take, external: styleKeyOf(c.doc) !== styleKeyOf(k) });
     }
     if (left <= EPS) break;
   }
 
   const got = round3(wantQty - left);
   if (got + EPS < wantQty) {
-    for (const s of sources) {
-      const uOpts = session ? { session } : {};
-      await DevelopmentMaterialStock.updateOne(
-        { _id: s.stockId },
-        {
-          $inc: { requisitionUsedQty: -s.qty },
-          $push: { ledger: ledgerEntry('Requisition', '', -s.qty, { ...ctx, season: k.season, note: 'Rollback: not enough stock' }) },
-        },
-        uOpts
-      ).catch(() => {});
-    }
+    await undoDeduction(sources, { ...ctx, season: k.season }, session);
     throw new HttpError(409, `Not enough stock for article ${k.articleCode}: only ${got} of ${wantQty} available. Nothing was deducted.`);
   }
   return { qty: got, sources };
@@ -624,6 +695,7 @@ async function listStockMaterials(req, res, next) {
         articleCode: r.articleCode || '',
         unit: r.unit,
         receivedQty: round3(d?.receivedQty || 0),
+        onHandQty: round3((d?.receivedQty || 0) + (d?.adjustQty || 0) - (d?.requisitionUsedQty || 0)),
         reservedQty: round3(d?.reservedQty || 0),
         availableQty: d ? freeLeftOf(d, completed, poTotals) : 0,
         poQty: po.poQty,
@@ -815,6 +887,12 @@ async function completeSeason(req, res, next) {
 
     const bom = await DevelopmentBom.findOne({ styleNo, modelCode, season });
     if (!bom) throw new HttpError(404, 'No style record found for this style no, model and season.');
+    if (!bom.seasonCompletedAt && !req.body.force) {
+      const pos = await DevelopmentPurchaseOrder.find({ orderType: { $ne: 'Bulk' }, status: 'Active', 'lines.styleNo': styleNo }).lean();
+      const pending = pos.filter((po) => po.lines.some((l) => styleKeyOf(l) === styleKeyOf(bom) &&
+        l.qty - (po.receipts || []).filter((r) => !r.voided && r.rowId === l.rowId).reduce((n, r) => n + r.qty, 0) > EPS));
+      if (pending.length) throw new HttpError(409, `Material is still to receive on ${pending.map((p) => p.poNo).join(', ')}.`);
+    }
     if (!bom.seasonCompletedAt) {
       bom.seasonCompletedAt = new Date();
       await bom.save();
@@ -838,6 +916,47 @@ async function completeSeason(req, res, next) {
   }
 }
 
+/* ---------- opening stock / corrections, reopen season ---------- */
+
+/** POST /stock/adjust  body: { styleNo, modelCode, season, articleCode, qty (+ or -), reason } */
+async function adjustStock(req, res, next) {
+  try {
+    const key = { styleNo: norm(req.body.styleNo), modelCode: norm(req.body.modelCode), season: norm(req.body.season), articleCode: norm(req.body.articleCode) };
+    const qty = round3(Number(req.body.qty));
+    const reason = String(req.body.reason || '').trim();
+    if (!qty) throw new HttpError(400, 'Enter a quantity (+ to add, - to remove).');
+    if (!reason) throw new HttpError(400, 'Enter the reason.');
+    const bom = await DevelopmentBom.findOne({ styleNo: key.styleNo, modelCode: key.modelCode, season: key.season }).lean();
+    if (!bom?.rows.some((r) => norm(r.articleCode) === key.articleCode)) throw new HttpError(404, 'This article code is not in the BOM of this style.');
+    await syncStockFromReceipts();
+    const doc = await DevelopmentMaterialStock.findOne(key).select('-ledger').lean();
+    const left = doc ? leftOf(doc) : 0;
+    if (qty < 0 && -qty > left + EPS) throw new HttpError(409, `Only ${left} is unused, so ${-qty} cannot be removed.`);
+    const entry = ledgerEntry('Adjust', '', qty, { ...key, by: whoIs(req.currentUser), note: reason.slice(0, 200) });
+    await DevelopmentMaterialStock.updateOne(key, { $inc: { adjustQty: qty }, $push: { ledger: entry } }, { upsert: true });
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /stock/reopen-season — only while no booking or other style depends on this stock. */
+async function reopenSeason(req, res, next) {
+  try {
+    const key = { styleNo: norm(req.body.styleNo), modelCode: norm(req.body.modelCode), season: norm(req.body.season) };
+    const docs = await DevelopmentMaterialStock.find(key).lean();
+    const taken = docs.some((d) => {
+      const others = (d.ledger || []).filter((e) => e.type === 'Requisition' && e.styleNo && styleKeyOf(e) !== styleKeyOf(key));
+      return d.releasedUsedQty > EPS || others.reduce((n, e) => n + e.qty, 0) > EPS;
+    });
+    if (taken) throw new HttpError(409, 'Stock of this season is already booked or used, so it cannot be reopened.');
+    await DevelopmentBom.updateOne(key, { $set: { seasonCompletedAt: null } });
+    res.json({ ok: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
     // used by poController / receivingController / requisitionController
   leftOf,
@@ -848,6 +967,7 @@ module.exports = {
   poolsFor,
   poolAvailable,
   deductRequisitionPool,
+  undoDeduction,
   summary,
   reserve,
   unreserve,
@@ -856,4 +976,6 @@ module.exports = {
   listStockMaterials,
   listStockByArticle,
   completeSeason,
+  adjustStock,
+  reopenSeason,
 };

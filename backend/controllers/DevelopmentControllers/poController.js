@@ -25,7 +25,7 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
-const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
+const { DevelopmentStyle, DevelopmentBom, DevelopmentPurchaseOrder, MaterialRequisition, SHIPPING_TERMS, PAYMENT_TERMS } = require('../../models/model');
 const { HttpError, isAdmin } = require('../userControllers/userController');
 const { EPS, round3, keyOf, bomNoOf, calcRequired, calcNeed, styleTotals, orderedByRow, adjustedByRow, poLinesByRow } = require('./requirements');
 const stock = require('./stockController');
@@ -58,6 +58,16 @@ async function loadGroups(customer, supplier, season = '') {
     poLinesByRow(rowIds),
   ]);
 
+  // Stock a style took from elsewhere by requisition no longer has to be bought.
+  const covered = new Map();
+  for (const q of await MaterialRequisition.find({ status: 'Approved', styleNo: { $in: styleNos } }).lean()) {
+    for (const d of q.approval?.deductions || []) {
+      const k = stock.poolKeyOf({ ...q, articleCode: d.articleCode });
+      const n = (d.sources || []).filter((s) => s.external).reduce((a, s) => a + s.qty, 0);
+      covered.set(k, round3((covered.get(k) || 0) + n));
+    }
+  }
+
   const groups = [];
   for (const b of boms) {
     const orderQty = totals.get(keyOf(b.styleNo, b.modelCode, b.season)).orderQty;
@@ -71,6 +81,9 @@ async function loadGroups(customer, supplier, season = '') {
       const receivedQty = round3(previousPos.reduce((n, p) => n + p.receivedQty, 0));
       const remainingToReceiveQty = round3(previousPos.reduce((n, p) => n + p.remainingQty, 0));
       const pool = pools.get(stock.poolKeyOf({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season, articleCode: r.articleCode }));
+      const ck = stock.poolKeyOf({ styleNo: b.styleNo, modelCode: b.modelCode, season: b.season, articleCode: r.articleCode });
+      const fromReq = round3(Math.min(Math.max(needQty - orderedQty, 0), covered.get(ck) || 0));
+      if (fromReq > 0) covered.set(ck, round3(covered.get(ck) - fromReq));
       return {
         rowId: r.rowId,
         category: r.category,
@@ -90,12 +103,12 @@ async function loadGroups(customer, supplier, season = '') {
         unitPrice: Number(r.unitPrice) || 0, // price comes from the BOM, never from the PO page
         requiredQty,
         stockQty, // already adjusted against active POs
-        needQty,
+        needQty: round3(needQty - fromReq),
         orderedQty,
         receivedQty,
         remainingToReceiveQty,
         previousPos,
-        remainingQty: round3(needQty - orderedQty),
+        remainingQty: round3(needQty - fromReq - orderedQty),
         pool: pool ? stock.summary(pool) : null,
       };
     };
@@ -249,7 +262,7 @@ async function createPo(req, res, next) {
       if (!hit) throw new HttpError(400, 'A selected material does not belong to this buyer and supplier any more. Reload and try again.');
       const { g, it } = hit;
       if (!String(it.articleCode || '').trim()) throw new HttpError(400, `${g.styleNo} / ${it.materialName}: the BOM row has no Article Code. Add it in the BOM first.`);
-      const open = round3(Math.max(it.requiredQty - it.stockQty - it.orderedQty, 0)); // still to cover
+      const open = round3(Math.max(it.remainingQty, 0)); // still to cover
       if (w.qty + w.stock > open + EPS) {
         throw new HttpError(400, `${g.styleNo} / ${it.materialName}: stock ${w.stock} + PO qty ${w.qty} is more than the remaining ${open}.`);
       }
@@ -372,6 +385,9 @@ const isOwnerOrAdmin = (po, user) => String(po.registeredBy?.userId) === String(
 const validReceipts = (po) => (po.receipts || []).filter((r) => !r.voided && Number(r.qty) > 0);
 
 function assertNoShipmentsOrReceipts(po, action) {
+  if (po.lines.some((l) => usedOf(l) > EPS)) {
+    throw new HttpError(409, `${po.poNo} has booked stock already used by a CAD requisition, so you cannot ${action} it.`);
+  }
   if ((po.shipments || []).length) {
     throw new HttpError(409, `${po.poNo} has ${po.shipments.length} shipment${po.shipments.length === 1 ? '' : 's'}. Delete the shipments on Development Order Tracking first, then ${action} the PO.`);
   }
@@ -379,7 +395,8 @@ function assertNoShipmentsOrReceipts(po, action) {
   if (n) throw new HttpError(409, `${po.poNo} has ${n} receiving entr${n === 1 ? 'y' : 'ies'}. A PO with receiving entries cannot be ${action}ed.`);
 }
 
-const plainSources = (line) => (line.stockSources || []).map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.qty }));
+const plainSources = (line) => (line.stockSources || []).map((s) => ({ stockId: s.stockId, bucket: s.bucket, qty: s.qty, usedQty: s.usedQty || 0 }));
+const usedOf = (line) => round3((line.stockSources || []).reduce((n, s) => n + (s.usedQty || 0), 0));
 
 /** Takes `give` out of the sources, newest first. Returns { keep, take }. */
 function splitSources(sources, give) {
@@ -387,7 +404,8 @@ function splitSources(sources, give) {
   const take = [];
   let left = round3(give);
   for (let i = keep.length - 1; i >= 0 && left > EPS; i -= 1) {
-    const q = round3(Math.min(keep[i].qty, left));
+    const q = round3(Math.min(keep[i].qty - (keep[i].usedQty || 0), left));
+    if (q <= EPS) continue;
     take.push({ ...keep[i], qty: q });
     keep[i].qty = round3(keep[i].qty - q);
     left = round3(left - q);
@@ -470,6 +488,9 @@ async function updatePoLine(req, res, next) {
         }
       }
 
+      const got = round3(validReceipts(po).filter((r) => r.rowId === rowId).reduce((n, r) => n + r.qty, 0));
+      if (newQ < Q && newQ + EPS < got) throw new HttpError(409, `${line.materialName}: ${got} is already received, so the PO qty cannot be ${newQ}.`);
+      if (newS + EPS < usedOf(line)) throw new HttpError(409, `${line.materialName}: ${usedOf(line)} of the booked stock is already used by CAD.`);
       line.qty = newQ;
       line.stockQty = newS;
       line.stockSources = sources;

@@ -81,23 +81,23 @@ router.get('/po/suppliers', authMiddleware, poController.listSuppliers);
 router.get('/po/seasons', authMiddleware, poController.listSeasons);
 router.get('/po/materials', authMiddleware, poController.listMaterials);
 router.get('/po', authMiddleware, poController.listPos);
-router.post('/po', authMiddleware, poController.createPo);
-router.patch('/po/:id/line', authMiddleware, poController.updatePoLine);
-router.patch('/po/:id/cancel', authMiddleware, poController.cancelPo);
-router.delete('/po/:id', authMiddleware, poController.deletePo);
+router.post('/po', authMiddleware, oneAtATime, poController.createPo);
+router.patch('/po/:id/line', authMiddleware, oneAtATime, poController.updatePoLine);
+router.patch('/po/:id/cancel', authMiddleware, oneAtATime, poController.cancelPo);
+router.delete('/po/:id', authMiddleware, oneAtATime, poController.deletePo);
 
 // ---- Development: Stock Management ----
 router.get('/stock/records', authMiddleware, stockController.listStockRecords);
 router.get('/stock/materials', authMiddleware, stockController.listStockMaterials);
 router.get('/stock/by-article', authMiddleware, stockController.listStockByArticle);
-router.post('/stock/complete-season', authMiddleware, stockController.completeSeason);
+router.post('/stock/complete-season', authMiddleware, oneAtATime, stockController.completeSeason);
 
 // ---- Development: Material Receiving Store ----
 router.get('/receiving/pos', authMiddleware, receivingController.listReceivablePos);
 router.get('/receiving', authMiddleware, receivingController.listReceipts);
-router.post('/receiving', authMiddleware, receivingController.createReceipts);
-router.patch('/receiving/:poId/:receiptId', authMiddleware, receivingController.updateReceipt);
-router.delete('/receiving/:poId/:receiptId', authMiddleware, receivingController.voidReceipt);
+router.post('/receiving', authMiddleware, oneAtATime, receivingController.createReceipts);
+router.patch('/receiving/:poId/:receiptId', authMiddleware, oneAtATime, receivingController.updateReceipt);
+router.delete('/receiving/:poId/:receiptId', authMiddleware, oneAtATime, receivingController.voidReceipt);
 
 // ---- Development: Order Tracking ----
 router.get('/tracking/options', authMiddleware, trackingController.listTrackingOptions);
@@ -137,8 +137,8 @@ router.get('/requisitions/materials', authMiddleware, requisitionController.getM
 router.get('/requisitions', authMiddleware, requisitionController.listRequisitions);
 router.post('/requisitions', authMiddleware, requisitionController.createRequisition);
 router.get('/requisitions/:id', authMiddleware, requisitionController.getRequisition);
-router.post('/requisitions/:id/approve', authMiddleware, requisitionController.approveRequisition);
-router.post('/requisitions/:id/reject', authMiddleware, requisitionController.rejectRequisition);
+router.post('/requisitions/:id/approve', authMiddleware, oneAtATime, requisitionController.approveRequisition);
+router.post('/requisitions/:id/reject', authMiddleware, oneAtATime, requisitionController.rejectRequisition);
 
 // ---- MC: bulk Purchase Orders and Order Tracking ----
 router.get('/bulk/po/customers', authMiddleware, bulkPo.listCustomers);
@@ -172,5 +172,9 @@ router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOp
 router.get('/bulk/tracking/invoice', authMiddleware, bulkTracking.lookupInvoice);
 router.get('/bulk/tracking', authMiddleware, oneAtATime, bulkTracking.getTracking);
 router.put('/bulk/tracking/row', authMiddleware, oneAtATime, bulkTracking.saveTrackingRow);
+
+router.post('/stock/adjust', authMiddleware, oneAtATime, stockController.adjustStock);
+router.post('/stock/reopen-season', authMiddleware, oneAtATime, stockController.reopenSeason);
+router.post('/requisitions/:id/reverse', authMiddleware, oneAtATime, requisitionController.reverseRequisition);
 
 module.exports = router;

@@ -107,6 +107,15 @@ async function materialsOf({ buyer, season, styleNo, modelCode }) {
     { forRequisition: true }
   );
 
+  // One article code on several BOM rows: add the consumption of all rows.
+  const usage = new Map();
+  for (const r of bom.rows) {
+    const u = usage.get(norm(r.articleCode)) || { c: 0, total: 0 };
+    u.c += Number(r.consumption) || 0;
+    u.total += (Number(r.consumption) || 0) * (1 + (Number(r.wastage) || 0) / 100);
+    usage.set(norm(r.articleCode), u);
+  }
+
   const seen = new Set();
   const materials = [];
   for (const r of bom.rows) {
@@ -120,8 +129,8 @@ async function materialsOf({ buyer, season, styleNo, modelCode }) {
       materialName: r.materialName || '',
       materialColorName: r.materialColorName || '',
       unit: r.unit || '',
-      consumption: Number(r.consumption) || 0,
-      wastage: Number(r.wastage) || 0,
+      consumption: round3(usage.get(code).c),
+      wastage: usage.get(code).c ? round3((usage.get(code).total / usage.get(code).c - 1) * 100) : 0,
       availableQty: round3(pool ? pool.available : availableOf(docOf(code))),
     });
   }
@@ -413,6 +422,7 @@ async function deductInTransaction(reqDoc, by, session) {
 
     deductions.push({
       stockId: result.sources[0]?.stockId || '',
+      sources: result.sources,
       articleCode: item.articleCode,
       styleNo: reqDoc.styleNo,
       modelCode: reqDoc.modelCode,
@@ -515,6 +525,7 @@ async function approveCompensating(id, by) {
 
     const deductions = done.map((d) => ({
       stockId: d.stockId,
+      sources: d.sources,
       articleCode: d.item.articleCode,
       styleNo: claimed.styleNo,
       modelCode: claimed.modelCode,
@@ -547,17 +558,7 @@ async function approveCompensating(id, by) {
     // Undo every deduction already done, then put the requisition back to Pending.
     for (const d of [...done].reverse()) {
       const sources = d.sources || [{ stockId: d.stockId, qty: d.qty }];
-      for (const s of sources) {
-        await DevelopmentMaterialStock.updateOne(
-          { _id: s.stockId },
-          {
-            $inc: { requisitionUsedQty: -s.qty },
-            $push: {
-              ledger: deductionEntry(claimed, d.item, -s.qty, by, new Date(), `Rollback: ${claimed.requisitionNo} approval failed`),
-            },
-          }
-        ).catch(() => {});
-      }
+      await stock.undoDeduction(sources, { by, requisitionNo: claimed.requisitionNo }).catch(() => {});
     }
     await MaterialRequisition.updateOne(
       { _id: id },
@@ -648,6 +649,24 @@ async function rejectRequisition(req, res, next) {
   }
 }
 
+/** POST /api/requisitions/:id/reverse — returns the stock of an approved requisition. */
+async function reverseRequisition(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'Requisition not found.');
+    const by = whoIs(req.currentUser);
+    const doc = await MaterialRequisition.findOneAndUpdate(
+      { _id: req.params.id, status: 'Approved', 'approval.deductions.sources.0': { $exists: true } },
+      { $set: { status: 'Reversed' }, $push: { history: { at: new Date(), by: by.username, action: 'Reversed', text: 'Stock returned.' } } },
+      { new: true }
+    ).lean();
+    if (!doc) throw new HttpError(409, 'Only requisitions approved after this update can be reversed. Use a stock adjustment for older ones.');
+    await stock.undoDeduction(doc.approval.deductions.flatMap((d) => d.sources), { by, requisitionNo: doc.requisitionNo, note: 'Requisition reversed' });
+    res.json({ requisition: toClient(doc) });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   listOptions,
   getMaterials,
@@ -656,4 +675,5 @@ module.exports = {
   createRequisition,
   approveRequisition,
   rejectRequisition,
+  reverseRequisition,
 };

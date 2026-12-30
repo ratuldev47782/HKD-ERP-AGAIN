@@ -367,7 +367,7 @@ bulkStyleSchema.index({ styleNo: 1, modelCode: 1, season: 1 }, { unique: true })
 /* ---------- Development material stock ---------- */
 const stockLedgerSchema = sub({
   entryId: { type: String, required: true },
-  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in', 'Requisition', 'Issue'], required: true },
+  type: { type: String, enum: ['Opening', 'Reserve', 'Unreserve', 'Release', 'Receive-in', 'Requisition', 'Issue', 'Adjust'], required: true },
   bucket: { type: String, enum: ['Own', 'Released', ''], default: '' },
   qty: { type: Number, required: true },
   at: { type: Date, default: Date.now },
@@ -385,7 +385,8 @@ const materialStockSchema = new Schema(
     receivedQty: num({ min: 0 }),
     reservedQty: num({ min: 0 }),
     releasedUsedQty: num({ min: 0 }),
-    requisitionUsedQty: num({ min: 0 }), // deducted by approved CAD material requisitions
+    requisitionUsedQty: num({ min: 0 }),
+    adjustQty: num(), // deducted by approved CAD material requisitions
     ledger: { type: [stockLedgerSchema], default: [] },
   },
   options('DevelopmentMaterialStock', true)
@@ -433,6 +434,7 @@ const requisitionDeductionSchema = sub({
   qty: num({ min: 0 }),
   availableBefore: num({ min: 0 }),
   remainingAfter: num({ min: 0 }),
+  sources: { type: [Schema.Types.Mixed], default: [] },
 });
 const requisitionEventSchema = sub({
   at: { type: Date, default: Date.now },
@@ -449,7 +451,7 @@ const materialRequisitionSchema = new Schema(
     styleNo: req(60, UP),
     modelCode: req(60, UP),
     requestedBy: { type: registeredBySchema, required: true },
-    status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending' },
+    status: { type: String, enum: ['Pending', 'Approved', 'Rejected', 'Reversed'], default: 'Pending' },
     items: {
       type: [requisitionItemSchema],
       validate: { validator: (v) => Array.isArray(v) && v.length > 0, message: 'Add at least one article code.' },
