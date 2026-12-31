@@ -729,6 +729,8 @@ async function listStockMaterials(req, res, next) {
     }
     for (const bucket of poByArticle.values()) bucket.previousPos.sort((a, b) => String(a.poNo).localeCompare(String(b.poNo)));
 
+    const usage = await stockUsageOf(bom, docs);
+
     const materials = bom.rows.map((r) => {
       const d = norm(r.articleCode) ? docOf(r.articleCode) : null;
       const po = norm(r.articleCode) ? poOf(r.articleCode) : { poQty: 0, poReceivedQty: 0, remainingToReceiveQty: 0, previousPos: [] };
@@ -746,6 +748,7 @@ async function listStockMaterials(req, res, next) {
         poReceivedQty: po.poReceivedQty,
         remainingToReceiveQty: po.remainingToReceiveQty,
         previousPos: po.previousPos,
+        ...usage(r.articleCode),
       };
     });
 
@@ -788,6 +791,63 @@ async function listStockMaterials(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+/**
+ * Simple stock numbers of one style record, per article code:
+ *   receivedQty + adjustQty - issuedQty - otherBookedQty = leftQty
+ *   canIssueQty = leftQty + bookedFromOthersQty (booked here, not yet issued) + freeFromOthersQty (completed seasons)
+ *   usedBy      = the PO bookings and approved requisitions that took THIS record's stock
+ */
+async function stockUsageOf(bom, docs) {
+  const me = styleKeyOf(bom);
+  const codes = [...new Set(bom.rows.map((r) => norm(r.articleCode)).filter(Boolean))];
+  const ids = docs.map((d) => String(d._id));
+  const [pos, reqs, same, booked] = await Promise.all([
+    DevelopmentPurchaseOrder.find({ orderType: { $ne: 'Bulk' }, status: 'Active', 'lines.stockSources.stockId': { $in: ids } })
+      .select('poNo lines').sort({ createdAt: 1 }).lean(),
+    MaterialRequisition.find({ status: 'Approved', 'approval.deductions.sources.stockId': { $in: ids } })
+      .select('requisitionNo styleNo modelCode season approval.deductions').lean(),
+    DevelopmentMaterialStock.find({ articleCode: { $in: codes } }).select('-ledger').lean(),
+    bookedSources(codes.map((articleCode) => ({ styleNo: bom.styleNo, modelCode: bom.modelCode, season: bom.season, articleCode }))),
+  ]);
+  const completed = await completedSet(same);
+
+  return (articleCode) => {
+    const code = norm(articleCode);
+    const doc = docs.find((d) => code && norm(d.articleCode) === code);
+    const id = doc ? String(doc._id) : '';
+    const usedBy = [];
+    let otherBooked = 0;
+    for (const po of pos) {
+      for (const l of po.lines) {
+        for (const s of l.stockSources || []) {
+          if (s.stockId !== id) continue;
+          if (styleKeyOf(l) !== me) otherBooked += Math.max(s.qty - (s.usedQty || 0), 0);
+          usedBy.push({ type: 'PO', no: po.poNo, styleNo: l.styleNo, modelCode: l.modelCode, season: l.season, qty: round3(s.qty), issuedQty: round3(s.usedQty || 0) });
+        }
+      }
+    }
+    for (const q of reqs) {
+      const qty = (q.approval?.deductions || []).flatMap((d) => d.sources || []).reduce((n, s) => (s.stockId === id ? n + s.qty : n), 0);
+      if (qty > EPS) usedBy.push({ type: 'Requisition', no: q.requisitionNo, styleNo: q.styleNo, modelCode: q.modelCode, season: q.season, qty: round3(qty) });
+    }
+    const free = same
+      .filter((d) => norm(d.articleCode) === code && styleKeyOf(d) !== me && completed.has(styleKeyOf(d)))
+      .reduce((n, d) => n + Math.max(leftOf(d), 0), 0);
+    // Stock this style already booked from other records is also its own to issue.
+    const mine = (booked.get(poolKeyOf({ ...bom, articleCode: code })) || [])
+      .reduce((n, b) => (ids.includes(String(b.stockId)) ? n : n + b.free), 0);
+
+    const receivedQty = round3(doc?.receivedQty || 0);
+    const adjustQty = round3(doc?.adjustQty || 0);
+    const issuedQty = round3(doc?.requisitionUsedQty || 0);
+    const otherBookedQty = round3(otherBooked);
+    const leftQty = round3(receivedQty + adjustQty - issuedQty - otherBookedQty);
+    const bookedFromOthersQty = round3(mine);
+    const freeFromOthersQty = round3(free);
+    return { receivedQty, adjustQty, issuedQty, otherBookedQty, leftQty, bookedFromOthersQty, freeFromOthersQty, canIssueQty: round3(Math.max(leftQty, 0) + mine + free), usedBy };
+  };
 }
 
 /**
