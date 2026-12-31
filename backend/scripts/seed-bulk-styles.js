@@ -41,6 +41,8 @@ const MATERIALS = [
   { category: 'Print & Embroidery', materialName: 'Chest Logo', materialModelCode: 'BULK-PM-001', materialDescription: 'Test chest logo print', articleCode: 'BULK-PRT-001', cuttableWidth: 'N/A', unit: 'Pcs', unitPrice: 0.25, consumption: 1, wastage: 0, supplier: 'TEST SUPPLIER C' },
   { category: 'Packing', materialName: 'Poly Bag', materialModelCode: 'BULK-KM-001', materialDescription: 'Test poly bag', articleCode: 'BULK-PKG-001', cuttableWidth: 'N/A', unit: 'Pcs', unitPrice: 0.1, consumption: 1, wastage: 0, supplier: 'TEST SUPPLIER D' },
   { category: 'Packing', materialName: 'Carton', materialModelCode: 'BULK-KM-002', materialDescription: 'Test carton', articleCode: 'BULK-PKG-002', cuttableWidth: 'N/A', unit: 'Pcs', unitPrice: 1.5, consumption: 0.04, wastage: 0, supplier: 'TEST SUPPLIER D' },
+  { category: 'Others', materialName: 'Silica Gel', materialModelCode: 'BULK-OM-001', materialDescription: 'Test silica gel', articleCode: 'BULK-OTH-001', cuttableWidth: 'N/A', unit: 'Pcs', unitPrice: 0.02, consumption: 1, wastage: 0, supplier: 'TEST SUPPLIER D' },
+  { category: 'Others', materialName: 'Hang Tag String', materialModelCode: 'BULK-OM-002', materialDescription: 'Test hang tag string', articleCode: 'BULK-OTH-002', cuttableWidth: 'N/A', unit: 'Pcs', unitPrice: 0.03, consumption: 1, wastage: 0, supplier: 'TEST SUPPLIER D' },
 ];
 
 const STYLES = [
