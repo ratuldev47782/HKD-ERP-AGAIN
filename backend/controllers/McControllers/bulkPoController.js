@@ -480,7 +480,7 @@ function assertNoShipmentsOrReceipts(po, action) {
     throw new HttpError(409, `${po.poNo} has ${po.shipments.length} shipment${po.shipments.length === 1 ? '' : 's'}. Delete the shipments first, then ${action} the PO.`);
   }
   if ((po.lines || []).some((l) => usedSources(l).length)) {
-    throw new HttpError(409, `${po.poNo} has booked stock marked as used. Set that used quantity to 0 before you ${action} the PO.`);
+    throw new HttpError(409, `${po.poNo} has reserved stock already issued to Cutting. Void those issues before you ${action} the PO.`);
   }
   const n = validReceipts(po).length;
   if (n) throw new HttpError(409, `${po.poNo} has ${n} receiving entr${n === 1 ? 'y' : 'ies'}. A PO with receiving entries cannot be ${action}ed.`);

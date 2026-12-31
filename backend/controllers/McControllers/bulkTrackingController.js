@@ -14,7 +14,7 @@
  * Any signed-in user can update the logistics notes of a row (saveTrackingRow).
  */
 
-const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock } = require('../../models/model');
+const { BulkStyle, BulkPurchaseOrder, BulkMaterialStock, CuttingRequisition } = require('../../models/model');
 const { HttpError } = require('../userControllers/userController');
 const { EPS, norm, round3 } = require('../DevelopmentControllers/requirements');
 const { loadBoms } = require('./bulkPoController');
@@ -47,6 +47,18 @@ async function issuedInProduction(groups) {
   for (const po of pos) {
     for (const l of po.lines || []) {
       for (const src of l.stockSources || []) add(stockKey(l), src.usedQty);
+    }
+  }
+  // Cutting issues from unreserved stock. Issues from reservations are in usedQty above.
+  const reqs = await CuttingRequisition.find({ styleNo: { $in: styleNos } }).lean();
+  for (const q of reqs) {
+    for (const it of q.items || []) {
+      for (const issue of it.issues || []) {
+        if (issue.voided) continue;
+        for (const src of issue.sources || []) {
+          if (src.kind !== 'Reserved') add(stockKey({ ...q, articleCode: it.articleCode }), src.qty);
+        }
+      }
     }
   }
   return out;

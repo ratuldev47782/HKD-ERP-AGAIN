@@ -405,6 +405,7 @@ const bulkMaterialStockSchema = new Schema(
     issuedQty: num({ min: 0 }), // used in production, never free again
     bookedUsedQty: num({ min: 0 }), // booked (reserved) stock that was used
     releasedUsedQty: num({ min: 0 }), // reserved by POs of any season after the season is ended (free stock)
+    cuttingIssuedQty: num({ min: 0 }), // issued to the Cutting Department (never free again)
     ledger: { type: [stockLedgerSchema], default: [] },
   },
   options('BulkMaterialStock', true)
@@ -478,6 +479,57 @@ const materialRequisitionSchema = new Schema(
   options('CADSampleDevelopment', true)
 );
 
+/* ---------- Cutting Department: material requisitions (issued by MC Bulk Stock) ---------- */
+const cuttingIssueSourceSchema = sub({
+  stockId: req(40),
+  styleNo: str(60),
+  modelCode: str(60),
+  season: str(60),
+  articleCode: str(80),
+  bucket: str(20),
+  kind: str(10), // 'Reserved' (stock a PO reserved for this style) or 'Free'
+  poId: str(40),
+  poNo: str(30),
+  rowId: str(60),
+  qty: num({ min: 0 }),
+});
+const cuttingIssueSchema = sub({
+  issueId: req(40),
+  at: { type: Date, default: Date.now },
+  by: str(60),
+  qty: { type: Number, required: true, min: 0 },
+  sources: { type: [cuttingIssueSourceSchema], default: [] },
+  voided: { type: Boolean, default: false },
+  voidedAt: date(),
+  voidedBy: str(60),
+  voidReason: str(200),
+});
+const cuttingItemSchema = sub({
+  itemId: req(40),
+  articleCode: req(80, UP),
+  requiredQty: { type: Number, required: true, min: 0 },
+  unit: { type: String, required: true, enum: ['Yds', 'PCS'] },
+  issuedQty: num({ min: 0 }),
+  issues: { type: [cuttingIssueSchema], default: [] },
+});
+const cuttingRequisitionSchema = new Schema(
+  {
+    requisitionNo: req(40, { unique: true }),
+    date: { type: Date, required: true },
+    styleNo: req(60, UP),
+    modelCode: req(60, UP),
+    season: req(60, UP),
+    requestedBy: { type: registeredBySchema, required: true },
+    status: { type: String, enum: ['Pending', 'Partially Issued', 'Completed', 'Cancelled'], default: 'Pending' },
+    items: {
+      type: [cuttingItemSchema],
+      validate: { validator: (v) => Array.isArray(v) && v.length > 0, message: 'Add at least one material article code.' },
+    },
+    history: { type: [requisitionEventSchema], default: [] },
+  },
+  options('CuttingRequisitions', true)
+);
+
 module.exports = {
   User: models.User || model('User', userSchema),
   DevelopmentStyle: models.DevelopmentStyle || model('DevelopmentStyle', styleSchema),
@@ -488,6 +540,7 @@ module.exports = {
   DevelopmentMaterialStock: models.DevelopmentMaterialStock || model('DevelopmentMaterialStock', materialStockSchema),
   BulkMaterialStock: models.BulkMaterialStock || model('BulkMaterialStock', bulkMaterialStockSchema),
   MaterialRequisition: models.MaterialRequisition || model('MaterialRequisition', materialRequisitionSchema),
+  CuttingRequisition: models.CuttingRequisition || model('CuttingRequisition', cuttingRequisitionSchema),
   SHIPPING_TERMS,
   PAYMENT_TERMS,
   SHIP_TYPES,

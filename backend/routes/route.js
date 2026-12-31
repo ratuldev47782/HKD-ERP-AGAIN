@@ -26,6 +26,7 @@ const bulkPo = require('../controllers/McControllers/bulkPoController');
 const bulkReceiving = require('../controllers/McControllers/bulkReceivingController');
 const bulkStock = require('../controllers/McControllers/bulkStockController');
 const bulkTracking = require('../controllers/McControllers/bulkTrackingController');
+const cuttingRequisition = require('../controllers/McControllers/cuttingRequisitionController');
 const { authMiddleware, adminMiddleware } = require('../middleware/authMiddleware');
 
 const router = express.Router();
@@ -140,6 +141,13 @@ router.get('/requisitions/:id', authMiddleware, requisitionController.getRequisi
 router.post('/requisitions/:id/approve', authMiddleware, oneAtATime, requisitionController.approveRequisition);
 router.post('/requisitions/:id/reject', authMiddleware, oneAtATime, requisitionController.rejectRequisition);
 
+// ---- Cutting Department: material requisitions (issued by MC Bulk Stock) ----
+router.get('/cutting-requisitions/options', authMiddleware, cuttingRequisition.listOptions);
+router.get('/cutting-requisitions', authMiddleware, cuttingRequisition.listRequisitions);
+router.post('/cutting-requisitions', authMiddleware, cuttingRequisition.createRequisition);
+router.get('/cutting-requisitions/:id', authMiddleware, cuttingRequisition.getRequisition);
+router.post('/cutting-requisitions/:id/issue', authMiddleware, oneAtATime, cuttingRequisition.issueRequisition);
+
 // ---- MC: bulk Purchase Orders and Order Tracking ----
 router.get('/bulk/po/customers', authMiddleware, bulkPo.listCustomers);
 router.get('/bulk/po/suppliers', authMiddleware, oneAtATime, bulkPo.listSuppliers);
@@ -164,10 +172,7 @@ router.get('/bulk/stock/materials', authMiddleware, oneAtATime, bulkStock.listSt
 router.get('/bulk/stock/by-article', authMiddleware, oneAtATime, bulkStock.listStockByArticle);
 router.get('/bulk/stock/summary', authMiddleware, oneAtATime, bulkStock.listStockSummary);
 router.post('/bulk/stock/complete-season', authMiddleware, oneAtATime, bulkStock.completeSeason);
-router.post('/bulk/stock/issue', authMiddleware, oneAtATime, bulkStock.issueStock);
-router.post('/bulk/stock/issue-total', authMiddleware, oneAtATime, bulkStock.issueTotalStock);
 router.post('/bulk/stock/reopen-season', authMiddleware, oneAtATime, bulkStock.reopenSeason);
-router.post('/bulk/stock/use-booked', authMiddleware, oneAtATime, bulkStock.useBookedStock);
 router.get('/bulk/tracking/options', authMiddleware, bulkTracking.listTrackingOptions);
 router.get('/bulk/tracking/invoice', authMiddleware, bulkTracking.lookupInvoice);
 router.get('/bulk/tracking', authMiddleware, oneAtATime, bulkTracking.getTracking);

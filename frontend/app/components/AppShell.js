@@ -46,6 +46,11 @@ const GROUPS = [
     ],
   },
   {
+    id: 'cutting',
+    title: 'Cutting Department',
+    links: [{ href: '/cutting-requisition', label: 'Cutting Requisition', icon: ClipboardList }],
+  },
+  {
     id: 'cad-sample',
     title: 'CAD Sample Development',
     links: [
